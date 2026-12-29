@@ -1,3 +1,9 @@
+[![make.fun bounty](https://make.fun/badge/best-curling-game-20261228-2125.svg)](https://make.fun/bounty/best-curling-game-20261228-2125)
+[![rank](https://make.fun/badge/best-curling-game-20261228-2125/hxzzlg/curling-clash/rank.svg)](https://make.fun/bounty/best-curling-game-20261228-2125)
+[![reward](https://make.fun/badge/best-curling-game-20261228-2125/hxzzlg/curling-clash/reward.svg)](https://make.fun/bounty/best-curling-game-20261228-2125)
+
+Built for the [make.fun bounty](https://make.fun/bounty/best-curling-game-20261228-2125).
+
 # Frostline Curling
 
 A complete, original top-down curling game that runs offline in a desktop
