@@ -9,7 +9,7 @@ export const HOUSE = { x: 1006, y: CENTER_Y, r12: 150, r8: 100, r4: 50, button: 
 export const HACK = { x: 168, y: CENTER_Y };
 export const HOG_X = 806; // a stone that stops short of here (untouched) is hogged out
 export const BACK_X = HOUSE.x + HOUSE.r12; // 1156, back line through the house edge
-export const STONE_R = 17;
+export const STONE_R = 19;
 
 export const FRICTION = 78; // px/s^2 of ice deceleration at rest pace
 export const SWEEP_FRICTION = 0.68; // sweeping cuts friction to this fraction
@@ -20,8 +20,8 @@ export const STONES_PER_END = 4; // per team
 export const ENDS_PER_MATCH = 4;
 
 export const TEAMS = [
-  { id: 0, name: 'YOU', short: 'YOU', color: '#e5484d', dark: '#8f1d22', light: '#ff8a7a' },
-  { id: 1, name: 'AURORA AI', short: 'AI', color: '#2f7fe0', dark: '#174a86', light: '#8fc3ff' },
+  { id: 0, name: 'YOU', short: 'YOU', color: '#e63946', dark: '#7f1d2d', light: '#ff8fa3' },
+  { id: 1, name: 'AURORA AI', short: 'AI', color: '#1f7ae0', dark: '#0d3b8c', light: '#7fd8ff' },
 ];
 
 // Power 0..100 maps to release speed. A draw to the button sits near 46,

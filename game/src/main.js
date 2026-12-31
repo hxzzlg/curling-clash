@@ -35,6 +35,8 @@ const state = {
   aimAngle: 0,
   power: 46,
   spin: 1,
+  playerPower: 46, // remembered between your turns (AI uses its own)
+  playerSpin: 1,
   preview: null,
   sweeping: false,
   activeStone: null,
@@ -45,6 +47,13 @@ const state = {
   countingIds: new Set(),
   lastResult: null,
   winner: -1,
+  difficulty: 1, // 0 Rookie, 1 Club, 2 Champion — scales Aurora AI's error
+  stats: { shots: 0, inHouse: 0, takeouts: 0, button: 0, bestCm: 999 },
+  banner: null, // { title, sub, team, born } shot-call banner, seconds
+  confetti: [],
+  impactFlash: null,
+  showHelp: false,
+  previewInfo: null, // { kind, distCm, hitTeam } projected outcome of the aim
   message: 'Welcome to Frostline',
   messageSub: 'Click or press Enter to start the match',
   frozen: false,
@@ -56,6 +65,12 @@ let sweepArmed = true;
 let trailTimer = 0;
 let trackTimer = 0;
 let settleTimer = 0;
+let shotSnapshot = null; // opponent stones alive at delivery, for takeout credit
+export const DIFFICULTIES = [
+  { name: 'ROOKIE', err: 2.7 },
+  { name: 'CLUB', err: 1.0 },
+  { name: 'CHAMPION', err: 0.42 },
+];
 
 function setMessage(main, sub) {
   state.message = main;
@@ -63,6 +78,9 @@ function setMessage(main, sub) {
 }
 
 function newMatch() {
+  state.stats = { shots: 0, inHouse: 0, takeouts: 0, button: 0, bestCm: 999 };
+  state.banner = null;
+  state.confetti = [];
   state.scores = [0, 0];
   state.endScores = Array.from({ length: ENDS_PER_MATCH }, () => null);
   state.end = 1;
@@ -95,6 +113,8 @@ function beginTurn() {
   const hammerNote = isHammerStone ? ' · hammer stone' : '';
   if (state.turnTeam === 0) {
     state.phase = 'aim';
+    state.power = state.playerPower;
+    state.spin = state.playerSpin;
     state.aimAngle = Math.atan2(HOUSE.y - HACK.y, HOUSE.x - HACK.x);
     setMessage(
       `Your stone ${state.thrown[0] + 1} of ${STONES_PER_END}${hammerNote}`,
@@ -125,6 +145,20 @@ function updatePreview() {
     state.spin, others,
   );
   state.preview = result.points;
+  const end = result.end;
+  const dist = Math.hypot(end.x - HOUSE.x, end.y - HOUSE.y);
+  let kind;
+  if (result.hit) kind = result.hit.team !== state.turnTeam ? (state.power >= 65 ? 'TAKEOUT' : 'TAP-BACK') : 'RAISE TAP';
+  else if (dist <= 26) kind = 'BUTTON DRAW';
+  else if (dist - STONE_R <= HOUSE.r12) kind = 'DRAW TO HOUSE';
+  else if (end.x > HOUSE.x + HOUSE.r12) kind = 'THROUGH THE HOUSE';
+  else if (end.x + STONE_R >= HOG_X) kind = 'GUARD';
+  else kind = 'SHORT — HOG RISK';
+  state.previewInfo = {
+    kind,
+    distCm: Math.round(dist * 1.22),
+    hitTeam: result.hit ? result.hit.team : -1,
+  };
 }
 
 function deliver() {
@@ -141,6 +175,16 @@ function deliver() {
   state.currentStone = null;
   state.phase = 'slide';
   state.preview = null;
+  state.previewInfo = null;
+  state.banner = null;
+  shotSnapshot = new Set(
+    state.stones.filter((x) => x !== stone && !x.dead && x.team !== stone.team).map((x) => x.id),
+  );
+  if (stone.team === 0) {
+    state.stats.shots++;
+    state.playerPower = state.power;
+    state.playerSpin = state.spin;
+  }
   sweepArmed = !mouseDown;
   state.tracks.push([{ x: stone.x, y: stone.y }]);
   audio.release();
@@ -218,8 +262,9 @@ function planAiShot() {
     const spin = target[1] >= CENTER_Y ? 1 : -1;
     plan = { ...solveDraw(target[0], target[1], spin), spin, kind: 'draw', label: 'Aurora AI draws toward the button…' };
   }
-  plan.angle += gauss() * 0.0038;
-  plan.power = Math.max(8, Math.min(98, plan.power + gauss() * 1.7));
+  const err = DIFFICULTIES[state.difficulty].err;
+  plan.angle += gauss() * 0.0038 * err;
+  plan.power = Math.max(8, Math.min(98, plan.power + gauss() * 1.7 * err));
   return plan;
 }
 
@@ -263,7 +308,10 @@ function updateSlide(dt) {
         const impact = collide(a, b);
         if (impact > 26) {
           audio.clack(impact);
-          spawnSpray((a.x + b.x) / 2, (a.y + b.y) / 2, Math.min(16, 4 + impact / 14), 130);
+          spawnSpray((a.x + b.x) / 2, (a.y + b.y) / 2, Math.min(22, 5 + impact / 11), 150);
+          if (impact > 140) {
+            state.impactFlash = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, life: 1 };
+          }
         }
       }
     }
@@ -320,6 +368,8 @@ function updateSlide(dt) {
 function finishShot() {
   state.sweeping = false;
   audio.slide(0, false);
+  const thrownStone = state.activeStone;
+  const thrower = state.turnTeam;
   const removed = [];
   for (const s of state.stones) {
     if (s.dead) continue;
@@ -328,6 +378,35 @@ function finishShot() {
       s.dead = true;
       removed.push(why);
     }
+  }
+  // Shot call: credit takeouts, track accuracy, flash a broadcast banner.
+  if (shotSnapshot && thrownStone) {
+    const oppRemoved = [...shotSnapshot].filter((id) => {
+      const st = state.stones.find((x) => x.id === id);
+      return !st || st.dead;
+    }).length;
+    const dist = Math.hypot(thrownStone.x - HOUSE.x, thrownStone.y - HOUSE.y);
+    const lying = scoreEnd(state.stones);
+    let title = null, sub = '';
+    if (oppRemoved >= 2) { title = 'DOUBLE TAKEOUT!'; sub = 'Two opponent stones cleared'; }
+    else if (oppRemoved === 1) { title = 'TAKEOUT!'; sub = 'Opponent stone removed from play'; }
+    else if (!thrownStone.dead && dist <= 26) { title = 'ON THE BUTTON!'; sub = `${Math.round(dist * 1.22)} cm from the pin`; }
+    else if (!thrownStone.dead && lying.counting.includes(thrownStone)) {
+      title = 'SHOT STONE'; sub = `${TEAMS[thrower].name} lying ${lying.points}`;
+    } else if (!thrownStone.dead && dist - STONE_R <= HOUSE.r12) {
+      title = 'IN THE HOUSE'; sub = `${Math.round(dist * 1.22)} cm from the button`;
+    } else if (!thrownStone.dead && thrownStone.x + STONE_R >= HOG_X
+      && Math.abs(thrownStone.y - CENTER_Y) < 95) {
+      title = 'GUARD SET'; sub = 'Covering the front of the house';
+    } else if (thrownStone.dead) { title = 'STONE LOST'; sub = removed.length ? `Removed: ${removed.join(', ')}` : 'Out of play'; }
+    if (title) state.banner = { title, sub, team: thrower, born: performance.now() / 1000 };
+    if (thrower === 0) {
+      state.stats.takeouts += oppRemoved;
+      if (!thrownStone.dead && dist - STONE_R <= HOUSE.r12) state.stats.inHouse++;
+      if (!thrownStone.dead && dist <= 26) state.stats.button++;
+      if (!thrownStone.dead) state.stats.bestCm = Math.min(state.stats.bestCm, Math.round(dist * 1.22));
+    }
+    shotSnapshot = null;
   }
   const totalThrown = state.thrown[0] + state.thrown[1];
   if (totalThrown >= STONES_PER_END * 2) {
@@ -357,10 +436,25 @@ function finishEnd() {
     state.winner = state.scores[0] === state.scores[1] ? -1 : state.scores[0] > state.scores[1] ? 0 : 1;
     setMessage('Match complete', 'Press R or click to play again');
     audio.chime(state.winner === 0);
+    if (state.winner === 0) { spawnConfetti(170); audio.cheer(); }
   } else {
     state.phase = 'end-summary';
     setMessage(`End ${state.end} complete`, 'Press Enter or click for the next end');
     audio.chime(result.team === 0);
+    if (result.team === 0 && result.points >= 2) audio.cheer();
+  }
+}
+
+function spawnConfetti(n) {
+  const colors = ['#ffd23e', '#e63946', '#1f7ae0', '#3ecf8e', '#ff8fa3', '#7fd8ff', '#ffffff'];
+  for (let i = 0; i < n; i++) {
+    state.confetti.push({
+      x: rand() * W, y: -20 - rand() * 260,
+      vx: (rand() - 0.5) * 46, vy: 62 + rand() * 105,
+      rot: rand() * Math.PI, vr: (rand() - 0.5) * 7,
+      w: 6 + rand() * 7, h: 3 + rand() * 5,
+      color: colors[i % colors.length],
+    });
   }
 }
 
@@ -395,6 +489,17 @@ canvas.addEventListener('mousemove', (ev) => {
 canvas.addEventListener('mousedown', (ev) => {
   audio.unlockAudio();
   mouseDown = true;
+  if (state.showHelp) { state.showHelp = false; return; }
+  if (state.phase === 'title') {
+    // Difficulty pills on the title screen (centres 440/640/840, y 478..522).
+    const p = canvasPos(ev);
+    if (p.y >= 472 && p.y <= 528) {
+      const idx = [440, 640, 840].findIndex((cx) => Math.abs(p.x - cx) <= 92);
+      if (idx >= 0) { state.difficulty = idx; return; }
+    }
+    advance();
+    return;
+  }
   if (state.phase === 'aim') deliver();
   else if (state.phase !== 'slide' && state.phase !== 'ai-aim') advance();
 });
@@ -417,6 +522,12 @@ window.addEventListener('keydown', (ev) => {
   keys.add(key);
   audio.unlockAudio();
   if (key === 'm') { audio.setMuted(!audio.isMuted()); return; }
+  if (key === 'h') { state.showHelp = !state.showHelp; return; }
+  if (key === 'Escape') { state.showHelp = false; return; }
+  if (state.phase === 'title' && ['1', '2', '3'].includes(key)) {
+    state.difficulty = Number(key) - 1;
+    return;
+  }
   if (key === 'r' && state.phase !== 'title') { newMatch(); return; }
   if (state.phase === 'aim') {
     if (key === 'q' || key === 'a') state.spin = Math.max(-2, state.spin - 1);
@@ -445,7 +556,7 @@ function pollKeys(dt) {
 }
 
 // --- Deterministic screenshot scenes --------------------------------------
-// ?shot=start|play|end|match freezes a composed moment of a real match so
+// ?shot=title|aim|takeout|end|champion freezes a composed moment of a real match so
 // screenshots are reproducible renders of this game's own code.
 function place(team, x, y, angle) {
   const s = makeStone(team, x, y);
@@ -465,13 +576,30 @@ function brushArc(x0, y0, x1, y1, bend) {
 }
 function setupShot(name) {
   state.frozen = true;
+  document.body.classList.add('shot');
   // Match story so far: you took end 1 by two, Aurora answered in end 2,
   // end 3 is live at 2-2 with the hammer in your hand.
   state.scores = [2, 2];
   state.endScores = [[2, 0], [0, 2], null, null];
   state.end = 3;
   state.hammer = 0;
-  if (name === 'start') {
+  state.difficulty = 1;
+  state.stats = { shots: 11, inHouse: 8, takeouts: 2, button: 2, bestCm: 14 };
+  if (name === 'title') {
+    state.phase = 'title';
+    state.scores = [0, 0];
+    state.endScores = [null, null, null, null];
+    state.end = 1;
+    state.hammer = 1;
+    place(1, HOUSE.x - 16, HOUSE.y - 24, 0.7);
+    place(0, HOUSE.x + 36, HOUSE.y + 30, 2.2);
+    place(1, HOG_X + 56, CENTER_Y - 62, 1.4);
+    place(0, HOUSE.x - 92, HOUSE.y + 56, -0.5);
+    place(0, HOUSE.x - 58, HOUSE.y - 78, 1.0);
+    place(1, HOUSE.x + 84, HOUSE.y - 60, 2.9);
+    brushArc(480, 404, 850, 326, -24);
+    setMessage('Welcome to Frostline', 'Click or press Enter to start the match');
+  } else if (name === 'aim' || name === 'start') {
     state.phase = 'aim';
     state.turnTeam = 0;
     state.thrown = [3, 4]; // last stone of the end, and it is yours: the hammer
@@ -486,41 +614,45 @@ function setupShot(name) {
     mine.angle = 0.4;
     state.stones.push(mine);
     state.currentStone = mine;
-    state.power = 47;
+    state.power = 46;
     state.spin = 1;
-    state.aimAngle = -0.075; // aim wide, let the curl bend it onto the button
+    state.aimAngle = -0.06; // aim wide, let the curl bend it onto the button
     brushArc(520, 402, 842, 322, -26);
     state.tracks.push([{ x: 300, y: 386 }, { x: 520, y: 398 }, { x: 720, y: 372 }, { x: 864, y: 330 }]);
     setMessage('Your stone 4 of 4 · hammer stone', 'Mouse aims · wheel/W S power · Q/E spin · click or Space to deliver');
     updatePreview();
-  } else if (name === 'play') {
+  } else if (name === 'takeout' || name === 'play') {
+    // The hammer takeout, frozen a heartbeat after contact: your red has
+    // just smashed Aurora's shot stone out of the button.
     state.phase = 'slide';
     state.turnTeam = 0;
-    state.thrown = [3, 2];
-    place(1, HOUSE.x - 14, HOUSE.y - 22, 0.7);
-    place(0, HOUSE.x + 40, HOUSE.y + 36, 2.2);
+    state.thrown = [4, 4];
+    const struck = place(1, HOUSE.x + 38, HOUSE.y - 44, 0.7);
+    struck.vx = 268; struck.vy = -148; struck.moving = true;
+    place(0, HOUSE.x + 44, HOUSE.y + 40, 2.2);
     place(1, HOG_X + 52, CENTER_Y + 70, 1.4);
     place(0, HOUSE.x - 88, HOUSE.y - 64, -0.5);
-    place(1, HOUSE.x + 78, HOUSE.y - 58, 2.9);
-    const active = place(0, 648, 330, 1.1);
-    active.vx = 318;
-    active.vy = 26;
-    active.spin = 1;
-    active.moving = true;
+    place(1, HOUSE.x + 88, HOUSE.y - 52, 2.9);
+    place(0, HOG_X + 34, CENTER_Y - 84, 1.1);
+    const active = place(0, HOUSE.x - 54, HOUSE.y - 6, 1.1);
+    active.vx = 196; active.vy = 34; active.spin = 1; active.moving = true;
     state.activeStone = active;
     state.sweeping = true;
-    state.power = 52;
+    state.power = 86;
     state.spin = 1;
-    brushArc(300, 352, 690, 322, -18);
-    state.tracks.push([{ x: HACK.x, y: HACK.y }, { x: 340, y: 350 }, { x: 500, y: 338 }, { x: 648, y: 330 }]);
-    for (let i = 0; i < 26; i++) {
+    state.impactFlash = { x: HOUSE.x - 14, y: HOUSE.y - 24, life: 0.92 };
+    state.banner = { title: 'TAKEOUT!', sub: 'Aurora shot stone smashed out of the button', team: 0, born: 0.55 };
+    brushArc(430, 380, 905, 336, -20);
+    state.tracks.push([{ x: HACK.x, y: HACK.y }, { x: 430, y: 356 }, { x: 700, y: 344 }, { x: 905, y: 350 }, { x: active.x, y: active.y }]);
+    for (let i = 0; i < 44; i++) {
+      const a = rand() * Math.PI * 2, d = 8 + rand() * 58;
       state.particles.push({
-        x: 676 + rand() * 46, y: 306 + rand() * 48,
-        vx: 0, vy: 0, r: 1 + rand() * 2.4, life: 0.35 + rand() * 0.6,
+        x: HOUSE.x - 4 + Math.cos(a) * d, y: HOUSE.y - 22 + Math.sin(a) * d * 0.72,
+        vx: 0, vy: 0, r: 1.1 + rand() * 2.8, life: 0.4 + rand() * 0.6,
       });
     }
-    setMessage('Stone away — sweeping!', 'Hold mouse or Space to sweep — farther, straighter');
-  } else if (name === 'end' || name === 'match') {
+    setMessage('Hammer stone — takeout!', 'Hold mouse or Space to sweep — farther, straighter');
+  } else if (name === 'end' || name === 'match' || name === 'champion') {
     place(0, HOUSE.x - 10, HOUSE.y - 14, 0.5);
     place(0, HOUSE.x + 30, HOUSE.y + 26, 2.0);
     place(1, HOUSE.x - 62, HOUSE.y + 40, 1.2);
@@ -547,6 +679,9 @@ function setupShot(name) {
       state.endScores = [[2, 0], [0, 2], [2, 0], [1, 0]];
       state.scores = [5, 2];
       state.winner = 0;
+      state.stats = { shots: 16, inHouse: 12, takeouts: 4, button: 3, bestCm: 9 };
+      spawnConfetti(110);
+      for (const cf of state.confetti) cf.y = rand() * H; // already falling in frame
       setMessage('Match complete', 'Press R or click to play again');
     }
   }
@@ -579,8 +714,18 @@ function frame(now) {
       p.life -= dt * 1.4;
     }
     state.particles = state.particles.filter((p) => p.life > 0);
+    for (const cf of state.confetti) {
+      cf.x += cf.vx * dt + Math.sin(now / 320 + cf.rot) * 22 * dt;
+      cf.y += cf.vy * dt;
+      cf.rot += cf.vr * dt;
+      if (cf.y > H + 24) { cf.y = -18; cf.x = rand() * W; }
+    }
+    if (state.impactFlash) {
+      state.impactFlash.life -= dt * 2.4;
+      if (state.impactFlash.life <= 0) state.impactFlash = null;
+    }
   }
-  render(ctx, state, t);
+  render(ctx, state, state.frozen ? 1.25 : t);
   requestAnimationFrame(frame);
 }
 

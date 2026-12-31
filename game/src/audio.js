@@ -96,3 +96,40 @@ export function chime(good) {
 }
 
 export function unlockAudio() { if (!muted) ensure(); }
+
+// Crowd cheer: a swell of band-passed noise with a few happy voices on top.
+export function cheer() {
+  if (muted || !ensure()) return;
+  const t = ctx.currentTime;
+  const len = ctx.sampleRate * 1.6;
+  const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+  const data = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+  const src = ctx.createBufferSource();
+  src.buffer = buf;
+  const bp = ctx.createBiquadFilter();
+  bp.type = 'bandpass';
+  bp.frequency.setValueAtTime(700, t);
+  bp.frequency.exponentialRampToValueAtTime(1250, t + 0.35);
+  bp.Q.value = 0.7;
+  const gain = ctx.createGain();
+  gain.gain.setValueAtTime(0.0001, t);
+  gain.gain.exponentialRampToValueAtTime(0.14, t + 0.22);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t + 1.55);
+  src.connect(bp).connect(gain).connect(ctx.destination);
+  src.start(t);
+  src.stop(t + 1.6);
+  [659.25, 783.99, 1046.5].forEach((f, i) => {
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = f;
+    const at = t + 0.08 + i * 0.12;
+    g.gain.setValueAtTime(0.0001, at);
+    g.gain.exponentialRampToValueAtTime(0.07, at + 0.03);
+    g.gain.exponentialRampToValueAtTime(0.0001, at + 0.6);
+    osc.connect(g).connect(ctx.destination);
+    osc.start(at);
+    osc.stop(at + 0.65);
+  });
+}
