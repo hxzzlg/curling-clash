@@ -31,3 +31,8 @@ html, body {
   display: none;
   color: #dcefff;
 }
+
+/* Screenshot mode (?shot=...): canvas fills the frame exactly. */
+body.shot { background: #081120; }
+body.shot #stage { padding: 0; min-height: auto; }
+body.shot #game { width: 1280px; border-radius: 0; box-shadow: none; }
