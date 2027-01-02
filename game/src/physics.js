@@ -1,9 +1,11 @@
-// Stone physics: sliding friction, curl from spin, elastic collisions,
-// out-of-play removal, trajectory prediction and end scoring.
+// Stone physics: friction, curl, collisions, removal, prediction and
+// scoring. Every step takes the ice profile (see ice.js).
 import {
-  SHEET, HOUSE, HOG_X, BACK_X, STONE_R,
+  SHEET, CENTER_Y, HOUSE, HOG_X, BACK_X, STONE_R,
   FRICTION, SWEEP_FRICTION, SWEEP_CURL, RESTITUTION,
 } from './config.js';
+
+export const STANDARD_ICE = { frictionScale: 1, curlScale: 1 };
 
 let nextId = 1;
 export function makeStone(team, x, y) {
@@ -20,7 +22,7 @@ export function speedOf(s) {
 
 // Advance one stone by dt. `sweeping` is true while the brush is working
 // the ice directly in front of this stone.
-export function stepStone(s, dt, sweeping) {
+export function stepStone(s, dt, sweeping, ice = STANDARD_ICE) {
   const sp = speedOf(s);
   if (sp <= 0) { s.moving = false; return; }
   const ux = s.vx / sp, uy = s.vy / sp;
@@ -28,13 +30,13 @@ export function stepStone(s, dt, sweeping) {
   // Curl: lateral acceleration grows as the stone slows, the way a real
   // stone bites and bends late. Sweeping largely cancels it.
   const late = 0.5 + 1.05 * Math.max(0, 1 - sp / 520);
-  const curl = s.spin * 12.5 * late * (sweeping ? SWEEP_CURL : 1);
+  const curl = s.spin * 12.5 * late * ice.curlScale * (sweeping ? SWEEP_CURL : 1);
   s.vx += -uy * curl * dt;
   s.vy += ux * curl * dt;
 
   // Friction opposes travel; sweeping melts a film of water under the
   // running band, so the stone keeps its pace.
-  const decel = FRICTION * (sweeping ? SWEEP_FRICTION : 1);
+  const decel = FRICTION * ice.frictionScale * (sweeping ? SWEEP_FRICTION : 1);
   const ns = Math.max(0, speedOf(s) - decel * dt);
   if (ns <= 2.2) {
     s.vx = 0; s.vy = 0; s.moving = false;
@@ -85,13 +87,13 @@ export function outOfPlay(s) {
 
 // Simulate a delivery without collisions (stops at first contact) for the
 // aim preview and for the AI's shot solver.
-export function predict(x, y, vx, vy, spin, others) {
+export function predict(x, y, vx, vy, spin, others, ice = STANDARD_ICE) {
   const ghost = { x, y, vx, vy, spin, angle: 0, moving: true };
   const points = [{ x, y }];
   const dt = 1 / 60;
   let hit = null;
   for (let i = 0; i < 60 * 9; i++) {
-    stepStone(ghost, dt, false);
+    stepStone(ghost, dt, false, ice);
     if (i % 4 === 0) points.push({ x: ghost.x, y: ghost.y });
     for (const o of others) {
       if (Math.hypot(o.x - ghost.x, o.y - ghost.y) < STONE_R * 2) { hit = o; break; }
@@ -120,4 +122,57 @@ export function scoreEnd(stones) {
     counting.push(e.s);
   }
   return { team: best, points: counting.length, counting, ranked: inHouse };
+}
+
+// Distance from a stone's centre to the button, in the centimetres the
+// broadcast graphics quote (the sheet is drawn at roughly 1.22 cm/px).
+export function distanceToButtonCm(s) {
+  return Math.round(Math.hypot(s.x - HOUSE.x, s.y - HOUSE.y) * 1.22);
+}
+
+export function isStoneInHouse(s) {
+  return Math.hypot(s.x - HOUSE.x, s.y - HOUSE.y) - STONE_R <= HOUSE.r12;
+}
+
+export function isGuardPosition(s) {
+  return !s.dead
+    && s.x + STONE_R >= HOG_X
+    && s.x < HOUSE.x - HOUSE.r12
+    && Math.abs(s.y - CENTER_Y) < 110;
+}
+
+
+// Simulate a delivery to rest on cloned stones; powers the AI-vs-AI
+// self-test without touching the live match.
+export function simulateDeliveryToRest(stones, thrownStone, ice = STANDARD_ICE) {
+  const clones = stones.map((s) => ({ ...s }));
+  const active = clones.find((s) => s.id === thrownStone.id) || clones[clones.length - 1];
+  const dt = 1 / 240;
+  let opponentStonesRemoved = 0;
+  const opponentIdsBefore = new Set(
+    clones.filter((s) => s !== active && !s.dead && s.team !== active.team).map((s) => s.id),
+  );
+  for (let step = 0; step < 240 * 20; step++) {
+    let anyMoving = false;
+    for (const s of clones) {
+      if (s.dead || !s.moving) continue;
+      anyMoving = true;
+      stepStone(s, dt, false, ice);
+    }
+    for (let i = 0; i < clones.length; i++) {
+      for (let j = i + 1; j < clones.length; j++) {
+        const a = clones[i], b = clones[j];
+        if (!a.dead && !b.dead) collide(a, b);
+      }
+    }
+    if (!anyMoving) break;
+  }
+  for (const s of clones) {
+    if (!s.dead && outOfPlay(s)) s.dead = true;
+  }
+  for (const id of opponentIdsBefore) {
+    const s = clones.find((x) => x.id === id);
+    if (!s || s.dead) opponentStonesRemoved++;
+  }
+  return { stones: clones, active, opponentStonesRemoved, result: scoreEnd(clones) };
 }

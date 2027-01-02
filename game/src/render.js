@@ -1,11 +1,42 @@
-// All drawing for Frostline Curling: arena, pebbled ice, painted house,
-// granite stones, brush trail, scoreboard and overlays. Pure canvas 2D,
-// no images — every texture is generated here.
+// All drawing: arena, crowd, sponsor boards, pebbled ice, house,
+// stones, curlers, scoreboard, match centre and overlays. Pure canvas
+// 2D, no images — every texture is generated here.
 import {
   W, H, SHEET, CENTER_Y, HOUSE, HACK, HOG_X, BACK_X, STONE_R,
-  TEAMS, STONES_PER_END, ENDS_PER_MATCH,
+  TEAMS, STONES_PER_END, GAME_MODES, CHALLENGE_STONES,
+  TITLE_LAYOUT, titleCardX,
 } from './config.js';
 import { scoreEnd } from './physics.js';
+import { OPPONENTS, opponentAt } from './opponents.js';
+import { ICE_CONDITIONS, iceConditionAt, powerGuideForIce, describeIce } from './ice.js';
+import { summariseMatchStats, shotMapPoints, formatPercent } from './stats.js';
+import { tournamentBracketLines, currentTournamentRound } from './tournament.js';
+import { replayFrameAt, replayProgress } from './replay.js';
+
+function currentModeOf(state) {
+  return GAME_MODES[state.modeIndex];
+}
+function opponentOf(state) {
+  return opponentAt(state.opponentIndex);
+}
+function wrapText(c, text, x, y, maxWidth, lineHeight, maxLines) {
+  const words = String(text).split(' ');
+  const lines = [];
+  let line = '';
+  for (const word of words) {
+    const trial = line ? `${line} ${word}` : word;
+    if (c.measureText(trial).width > maxWidth && line) {
+      lines.push(line);
+      line = word;
+      if (lines.length >= maxLines) break;
+    } else {
+      line = trial;
+    }
+  }
+  if (line && lines.length < maxLines) lines.push(line);
+  lines.forEach((l, i) => c.fillText(l, x, y + i * lineHeight));
+  return lines.length;
+}
 
 const FONT = '"Segoe UI", system-ui, -apple-system, sans-serif';
 let iceCanvas = null;
@@ -58,6 +89,36 @@ function buildIce() {
     const x = rand() * W, y = rand() * 84, r = rand() * 1.3 + 0.3;
     c.globalAlpha = 0.25 + rand() * 0.6;
     c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2); c.fill();
+  }
+  c.globalAlpha = 1;
+
+  // Floodlight glow from the roof rigs in the top corners.
+  for (const [fx, fy] of [[70, 34], [1210, 34], [640, -30]]) {
+    const glow = c.createRadialGradient(fx, fy, 4, fx, fy, 240);
+    glow.addColorStop(0, 'rgba(200,235,255,0.35)');
+    glow.addColorStop(1, 'rgba(200,235,255,0)');
+    c.fillStyle = glow;
+    c.fillRect(fx - 240, fy - 240, 480, 480);
+  }
+  // Crowd in the stands: rows of heads behind the top boards and down
+  // both side margins, in muted winter colours. The scoreboard panels
+  // are drawn over the middle, so the crowd reads in the gaps.
+  const crowdColors = ['#8fb6d9', '#c9a27a', '#7a9e7e', '#b57a7a', '#9a8fc9', '#d9c98f', '#6f87a8'];
+  const drawCrowdHead = (x, y) => {
+    c.fillStyle = crowdColors[Math.floor(rand() * crowdColors.length)];
+    c.globalAlpha = 0.55 + rand() * 0.4;
+    c.beginPath(); c.arc(x, y, 3.6, 0, Math.PI * 2); c.fill();
+    c.fillRect(x - 4.4, y + 3.2, 8.8, 5);
+  };
+  for (let row = 0; row < 2; row++) {
+    for (let x = 216 + row * 7; x < 1072; x += 15) {
+      drawCrowdHead(x + (rand() - 0.5) * 4, 58 + row * 13 + (rand() - 0.5) * 3);
+    }
+  }
+  for (const sideX of [15, 27, W - 27, W - 15]) {
+    for (let y = 128; y < 612; y += 16) {
+      drawCrowdHead(sideX + (rand() - 0.5) * 3, y + (rand() - 0.5) * 4);
+    }
   }
   c.globalAlpha = 1;
 
@@ -221,6 +282,26 @@ function drawMarkings(c) {
   c.moveTo(HOUSE.x, HOUSE.y - 9); c.lineTo(HOUSE.x, HOUSE.y + 9);
   c.stroke();
 
+  // Free guard zone shading between hog line and house front.
+  c.fillStyle = 'rgba(255,196,0,0.055)';
+  c.fillRect(HOG_X, top, HOUSE.x - HOUSE.r12 - HOG_X, bottom - top);
+  c.fillStyle = 'rgba(138,109,0,0.55)';
+  c.font = `800 10px ${FONT}`;
+  c.textAlign = 'center';
+  c.fillText('FREE GUARD ZONE', (HOG_X + HOUSE.x - HOUSE.r12) / 2 + 26, bottom - 14);
+
+  // Split-time markers down the sheet, as the timing crew paints them.
+  c.strokeStyle = 'rgba(30,90,150,0.16)';
+  c.lineWidth = 1.6;
+  c.setLineDash([8, 8]);
+  c.fillStyle = 'rgba(30,80,140,0.45)';
+  c.font = `700 10px ${FONT}`;
+  [360, 540, 720].forEach((x, i) => {
+    c.beginPath(); c.moveTo(x, top + 10); c.lineTo(x, bottom - 10); c.stroke();
+    c.fillText(`SPLIT ${i + 1}`, x, bottom - 14);
+  });
+  c.setLineDash([]);
+
   // Centre line and tee line.
   c.strokeStyle = 'rgba(206,44,54,0.55)';
   c.lineWidth = 2;
@@ -268,18 +349,26 @@ function drawMarkings(c) {
   c.strokeRect(left + 1.5, top + 1.5, right - left - 3, bottom - top - 3);
   c.restore();
 
-  // Sponsor lettering on the boards.
-  c.fillStyle = 'rgba(190,225,255,0.55)';
-  c.font = `800 15px ${FONT}`;
-  c.textAlign = 'center';
-  const ads = [['F R O S T L I N E', 'rgba(190,225,255,0.60)'],
-    ['A U R O R A   A R E N A', 'rgba(127,216,255,0.55)'],
-    ['I C E   C O L D', 'rgba(255,210,62,0.50)']];
-  [300, 640, 980].forEach((x, i) => {
-    c.fillStyle = ads[i][1];
-    c.fillText(ads[i][0], x, SHEET.top - 4);
-    c.fillStyle = ads[(i + 1) % 3][1];
-    c.fillText(ads[(i + 1) % 3][0], x, SHEET.bottom + 16);
+  // Sponsor boards: coloured panels along both long sides of the sheet.
+  const sponsors = [
+    ['FROSTLINE', '#123a63', '#bfe9ff'],
+    ['AURORA ARENA', '#0d4a4a', '#8ff5e2'],
+    ['ICE COLD', '#5c4310', '#ffd23e'],
+    ['NORDIC GRANITE', '#4a1f2b', '#ffb3c2'],
+  ];
+  const segW = (SHEET.right - SHEET.left) / sponsors.length;
+  sponsors.forEach(([label, bg, fg], i) => {
+    const x = SHEET.left + i * segW;
+    c.fillStyle = bg;
+    c.fillRect(x + 2, SHEET.top - 17, segW - 4, 15);
+    c.fillRect(x + 2, SHEET.bottom + 2, segW - 4, 15);
+    c.fillStyle = fg;
+    c.font = `800 11.5px ${FONT}`;
+    c.textAlign = 'center';
+    c.fillText(label, x + segW / 2, SHEET.top - 5.5);
+    const [label2, , fg2] = sponsors[(i + 2) % sponsors.length];
+    c.fillStyle = fg2;
+    c.fillText(label2, x + segW / 2, SHEET.bottom + 13.5);
   });
 }
 
@@ -398,6 +487,114 @@ function drawBrushTrail(c, trail) {
   }
 }
 
+// Stylised curler: thrower in the hack, skip at the far end, sweepers
+// over their brushes. Small with soft shadows; sheet still reads top-down.
+function drawCurler(c, x, y, teamId, pose, t, facing = 1) {
+  const team = TEAMS[teamId];
+  c.save();
+  c.translate(x, y);
+  c.scale(facing, 1);
+  // Shadow.
+  c.beginPath();
+  c.ellipse(2, 24, 17, 5.5, 0, 0, Math.PI * 2);
+  c.fillStyle = 'rgba(15,45,80,0.32)';
+  c.fill();
+  const bob = pose === 'sweep' ? Math.sin(t * 26) * 1.6 : 0;
+  c.lineCap = 'round';
+  // Legs in dark trousers; the thrower trails one leg in the delivery
+  // lunge, sweepers shuffle, the skip stands square.
+  c.strokeStyle = '#22344a';
+  c.lineWidth = 6;
+  c.beginPath();
+  if (pose === 'throw') {
+    c.moveTo(0, 6); c.lineTo(12, 16); c.lineTo(13, 24); // bent front leg
+    c.moveTo(0, 6); c.lineTo(-16, 14); c.lineTo(-27, 18); // trailing leg
+  } else if (pose === 'sweep') {
+    c.moveTo(0, 6 + bob); c.lineTo(8, 15); c.lineTo(9, 24);
+    c.moveTo(0, 6 + bob); c.lineTo(-8, 15); c.lineTo(-11, 24);
+  } else {
+    c.moveTo(0, 6); c.lineTo(6, 24);
+    c.moveTo(0, 6); c.lineTo(-6, 24);
+  }
+  c.stroke();
+  // Shoes.
+  c.fillStyle = '#101c2a';
+  const feet = pose === 'throw' ? [[13, 24], [-27, 18]] : pose === 'sweep' ? [[9, 24], [-11, 24]] : [[6, 24], [-6, 24]];
+  for (const [fx, fy] of feet) {
+    c.beginPath(); c.ellipse(fx + 2, fy + 1, 5, 2.6, 0, 0, Math.PI * 2); c.fill();
+  }
+  // Torso in the team jacket, leaning into the pose.
+  const lean = pose === 'throw' ? 0.5 : pose === 'sweep' ? 0.42 : 0.08;
+  c.save();
+  c.translate(0, 6 + bob);
+  c.rotate(lean);
+  const jacket = c.createLinearGradient(-8, -22, 8, 2);
+  jacket.addColorStop(0, team.light);
+  jacket.addColorStop(0.55, team.color);
+  jacket.addColorStop(1, team.dark);
+  roundRect(c, -8, -23, 16, 27, 7);
+  c.fillStyle = jacket;
+  c.fill();
+  c.strokeStyle = 'rgba(0,0,0,0.4)';
+  c.lineWidth = 1.2;
+  c.stroke();
+  // White chest stripe.
+  c.fillStyle = 'rgba(255,255,255,0.85)';
+  c.fillRect(-8, -12, 16, 3.4);
+  c.restore();
+  // Head with team cap.
+  const headX = Math.sin(lean) * 24;
+  const headY = 6 + bob - Math.cos(lean) * 27;
+  c.beginPath(); c.arc(headX, headY, 7.2, 0, Math.PI * 2);
+  c.fillStyle = '#f2c49b';
+  c.fill();
+  c.strokeStyle = 'rgba(90,55,25,0.5)';
+  c.lineWidth = 1;
+  c.stroke();
+  c.beginPath(); c.arc(headX, headY - 1.6, 7.2, Math.PI * 1.02, Math.PI * 1.98);
+  c.fillStyle = team.dark;
+  c.fill();
+  c.fillRect(headX + 2, headY - 4.6, 9, 2.8); // cap brim toward the house
+  // Arms: thrower reaches for the handle, skip points the line,
+  // sweepers grip the broom shaft.
+  c.strokeStyle = team.dark;
+  c.lineWidth = 5;
+  c.beginPath();
+  if (pose === 'throw') {
+    c.moveTo(headX - 3, headY + 9);
+    c.lineTo(24, 14);
+  } else if (pose === 'skip') {
+    c.moveTo(headX - 2, headY + 9);
+    c.lineTo(22, headY + 4); // pointing at the target
+    c.moveTo(headX - 4, headY + 10);
+    c.lineTo(-9, 12); // other hand on the planted broom
+  } else {
+    c.moveTo(headX - 3, headY + 9 + bob);
+    c.lineTo(16, 12 + bob);
+    c.moveTo(headX - 6, headY + 11 + bob);
+    c.lineTo(9, 17 + bob);
+  }
+  c.stroke();
+  if (pose === 'skip') {
+    // Planted broom beside the skip.
+    c.strokeStyle = '#8a5a2b';
+    c.lineWidth = 3.6;
+    c.beginPath(); c.moveTo(-9, 12); c.lineTo(-12, 25); c.stroke();
+    roundRect(c, -17, 23, 11, 6, 2.5);
+    c.fillStyle = team.color;
+    c.fill();
+  }
+  c.restore();
+}
+
+function drawThrowerAndSkip(c, state, t) {
+  if (!['aim', 'ai-aim', 'slide'].includes(state.phase)) return;
+  if (state.phase !== 'slide') {
+    drawCurler(c, HACK.x - 52, HACK.y - 8, state.turnTeam, 'throw', t, 1);
+  }
+  // The skip watches from beyond the house, broom planted, calling line.
+  drawCurler(c, HOUSE.x + 196, HOUSE.y - 74, state.turnTeam, 'skip', t, -1);
+}
 
 function drawBroom(c, stone, t, teamId) {
   const sp = Math.hypot(stone.vx, stone.vy);
@@ -446,9 +643,12 @@ function drawBroom(c, stone, t, teamId) {
       c.stroke();
     }
     c.restore();
+    // The sweeper holding this brush, leaning over the handle end.
+    const hx = bx + Math.cos(ang) * 58 - Math.sin(ang) * side * -58;
+    const hy = by + Math.sin(ang) * 58 + Math.cos(ang) * side * -58;
+    drawCurler(c, hx, hy - 14, teamId ?? stone.team, 'sweep', t, ux >= 0 ? 1 : -1);
   }
 }
-
 
 function drawAim(c, state, t) {
   const pts = state.preview;
@@ -498,9 +698,35 @@ function drawAim(c, state, t) {
   c.arc(end.x, end.y, 3.4, 0, Math.PI * 2);
   c.fillStyle = team.color;
   c.fill();
-
+  // Curl-direction arrow near the hack: which way the stone will bend.
+  if (state.spin !== 0) {
+    const dir = Math.sign(state.spin);
+    const ax = 548;
+    const ay = CENTER_Y + dir * 58;
+    c.save();
+    c.strokeStyle = '#e8a812';
+    c.fillStyle = '#e8a812';
+    c.lineWidth = 3.4;
+    c.lineCap = 'round';
+    c.beginPath();
+    c.arc(ax, ay - dir * 26, 26, dir > 0 ? Math.PI * 0.15 : -Math.PI * 0.85,
+      dir > 0 ? Math.PI * 0.72 : -Math.PI * 0.28, dir < 0);
+    c.stroke();
+    const tipA = dir > 0 ? Math.PI * 0.72 : -Math.PI * 0.28;
+    const tx = ax + Math.cos(tipA) * 26;
+    const ty = ay - dir * 26 + Math.sin(tipA) * 26;
+    c.beginPath();
+    c.moveTo(tx + 9, ty + dir * 2);
+    c.lineTo(tx - 4, ty - dir * 7);
+    c.lineTo(tx - 5, ty + dir * 8);
+    c.closePath();
+    c.fill();
+    c.font = `900 11px ${FONT}`;
+    c.textAlign = 'center';
+    c.fillText(dir > 0 ? 'CURL DOWN' : 'CURL UP', ax + 4, ay + dir * 16);
+    c.restore();
+  }
 }
-
 
 function drawProjectionChip(c, state) {
   if (!state.preview || state.preview.length < 2) return;
@@ -549,7 +775,10 @@ function panel(c, x, y, w, h, r = 14) {
 }
 
 function drawScoreboard(c, state) {
-  // Logo, top-left.
+  const mode = currentModeOf(state);
+  const opponent = opponentOf(state);
+  const challenge = mode.id === 'challenge';
+  // Logo, top-left, with the live fixture underneath.
   c.textAlign = 'left';
   c.fillStyle = '#ffffff';
   c.font = `900 25px ${FONT}`;
@@ -559,12 +788,17 @@ function drawScoreboard(c, state) {
   c.fillText('C U R L I N G', 25, 58);
   c.fillStyle = '#ffd23e';
   c.font = `800 11px ${FONT}`;
-  c.fillText(`vs AURORA AI · ${['ROOKIE', 'CLUB', 'CHAMPION'][state.difficulty]}`, 25, 74);
+  const fixture = challenge
+    ? 'BUTTON CHALLENGE · 8 STONES'
+    : mode.id === 'tournament'
+      ? `${tournamentLabelOf(state)} · vs ${opponent.name}`
+      : `vs ${opponent.name} · RATING ${opponent.rating}`;
+  c.fillText(fixture, 25, 74);
 
   // Central scoreboard.
   panel(c, 372, 10, 536, 66, 16);
   const [a, b] = state.scores;
-  const drawTeam = (team, score, cx, alignRight) => {
+  const drawTeam = (team, label, score, cx, stonesLeft, pipTotal) => {
     c.textAlign = 'center';
     c.beginPath();
     c.arc(cx - 58, 30, 9, 0, Math.PI * 2);
@@ -575,14 +809,15 @@ function drawScoreboard(c, state) {
     c.stroke();
     c.fillStyle = '#dcefff';
     c.font = `800 16px ${FONT}`;
-    c.fillText(team.name, cx + 6, 36);
+    c.fillText(label, cx + 6, 36);
     // Stones remaining pips.
-    const thrown = state.thrown[team.id];
-    for (let i = 0; i < STONES_PER_END; i++) {
-      const px = cx - 30 + i * 20;
+    const spacing = pipTotal > 4 ? 14 : 20;
+    const startX = cx - ((pipTotal - 1) * spacing) / 2;
+    for (let i = 0; i < pipTotal; i++) {
+      const px = startX + i * spacing;
       c.beginPath();
-      c.arc(px, 58, 6, 0, Math.PI * 2);
-      if (i < STONES_PER_END - thrown) {
+      c.arc(px, 58, pipTotal > 4 ? 4.6 : 6, 0, Math.PI * 2);
+      if (i < stonesLeft) {
         c.fillStyle = team.color;
         c.fill();
         c.strokeStyle = 'rgba(255,255,255,0.8)';
@@ -595,37 +830,72 @@ function drawScoreboard(c, state) {
       c.stroke();
     }
   };
-  drawTeam(TEAMS[0], a, 492, false);
-  drawTeam(TEAMS[1], b, 788, true);
+  if (challenge) {
+    drawTeam(TEAMS[0], 'YOU', a, 492, CHALLENGE_STONES - state.thrown[0], CHALLENGE_STONES);
+    drawTeam(TEAMS[1], 'TARGET', 20, 788, 0, 4);
+  } else {
+    drawTeam(TEAMS[0], 'YOU', a, 492, STONES_PER_END - state.thrown[0], STONES_PER_END);
+    drawTeam(TEAMS[1], opponent.short, b, 788, STONES_PER_END - state.thrown[1], STONES_PER_END);
+  }
   // Big scores either side of the end indicator.
   c.textAlign = 'center';
   c.fillStyle = '#ffffff';
   c.font = `900 36px ${FONT}`;
   c.fillText(String(a), 576, 52);
-  c.fillText(String(b), 704, 52);
+  c.fillText(String(challenge ? 20 : b), 704, 52);
   c.fillStyle = '#7fd8ff';
   c.font = `800 13px ${FONT}`;
-  c.fillText(`END ${Math.min(state.end, ENDS_PER_MATCH)} / ${ENDS_PER_MATCH}`, 640, 30);
+  const endLabel = challenge
+    ? `STONE ${Math.min(state.thrown[0] + 1, CHALLENGE_STONES)} / ${CHALLENGE_STONES}`
+    : state.end > state.baseEnds
+      ? 'EXTRA END'
+      : `END ${Math.min(state.end, state.baseEnds)} / ${state.baseEnds}`;
+  c.fillText(endLabel, 640, 30);
   // Hammer chip under the end label.
-  const hammer = TEAMS[state.hammer];
-  roundRect(c, 596, 52, 88, 18, 9);
-  c.fillStyle = hammer.color;
-  c.fill();
-  c.fillStyle = '#ffffff';
-  c.font = `800 11px ${FONT}`;
-  c.fillText(`HAMMER · ${hammer.short}`, 640, 65);
+  if (challenge) {
+    roundRect(c, 592, 52, 96, 18, 9);
+    c.fillStyle = '#e8b23a';
+    c.fill();
+    c.fillStyle = '#3a2703';
+    c.font = `800 11px ${FONT}`;
+    c.fillText(`${state.challengePoints} / 40 PTS`, 640, 65);
+  } else {
+    const hammer = TEAMS[state.hammer];
+    roundRect(c, 592, 52, 96, 18, 9);
+    c.fillStyle = hammer.color;
+    c.fill();
+    c.fillStyle = '#ffffff';
+    c.font = `800 11px ${FONT}`;
+    c.fillText(`HAMMER · ${state.hammer === 0 ? 'YOU' : opponent.short}`, 640, 65);
+  }
 
-  // Per-end table, top-right.
+  // Per-end table, top-right (or the challenge target card).
   panel(c, 1036, 10, 220, 66, 14);
+  if (challenge) {
+    c.textAlign = 'center';
+    c.fillStyle = '#7fd8ff';
+    c.font = `800 11px ${FONT}`;
+    c.fillText('RING POINTS', 1146, 28);
+    c.fillStyle = '#ffffff';
+    c.font = `800 13px ${FONT}`;
+    c.fillText('BUTTON 5 · 4FT 3 · 8FT 2 · 12FT 1', 1146, 48);
+    c.fillStyle = '#ffd23e';
+    c.font = `800 12px ${FONT}`;
+    c.fillText(`${CHALLENGE_STONES - state.thrown[0]} STONES LEFT`, 1146, 66);
+    return;
+  }
+  const cols = Math.min(state.endsTotal, 5);
+  const firstCol = Math.max(0, state.endsTotal - cols);
   c.textAlign = 'center';
   c.fillStyle = '#7fd8ff';
   c.font = `800 11px ${FONT}`;
   c.fillText('ENDS', 1066, 28);
-  for (let e = 0; e < ENDS_PER_MATCH; e++) {
-    const x = 1106 + e * 34;
+  for (let i = 0; i < cols; i++) {
+    const e = firstCol + i;
+    const x = 1104 + i * (cols <= 3 ? 46 : 34);
     c.fillStyle = e + 1 === state.end ? '#ffffff' : 'rgba(200,230,255,0.55)';
     c.font = `800 12px ${FONT}`;
-    c.fillText(String(e + 1), x, 28);
+    c.fillText(e >= state.baseEnds ? 'X' : String(e + 1), x, 28);
     const row = state.endScores[e];
     c.font = `800 15px ${FONT}`;
     c.fillStyle = TEAMS[0].light;
@@ -638,7 +908,151 @@ function drawScoreboard(c, state) {
   c.fillStyle = TEAMS[0].light;
   c.fillText('YOU', 1048, 48);
   c.fillStyle = TEAMS[1].light;
-  c.fillText('AI', 1048, 66);
+  c.fillText(opponent.short, 1048, 66);
+}
+
+function tournamentLabelOf(state) {
+  const round = currentTournamentRound(state.tournament);
+  if (round) return `TOURNAMENT · ${round.name}`;
+  if (state.tournament && state.tournament.champion) return 'TOURNAMENT · CHAMPION';
+  return 'TOURNAMENT';
+}
+
+// Match-centre panel: win probability, lying score, coach call or
+// commentary, graded shot log and ice report, on the empty left ice.
+function drawMatchCentre(c, state, t) {
+  if (!['aim', 'ai-aim', 'slide'].includes(state.phase)) return;
+  const mode = currentModeOf(state);
+  const opponent = opponentOf(state);
+  const challenge = mode.id === 'challenge';
+  const x = 76, y = 110, w = 292, h = 214;
+  panel(c, x, y, w, h, 16);
+  c.textAlign = 'left';
+  c.fillStyle = '#ffffff';
+  c.font = `900 13px ${FONT}`;
+  c.fillText('MATCH CENTRE', x + 16, y + 24);
+  c.textAlign = 'right';
+  c.fillStyle = '#ffd23e';
+  c.font = `800 10.5px ${FONT}`;
+  c.fillText(
+    challenge ? 'BUTTON CHALLENGE' : mode.id === 'tournament' ? tournamentLabelOf(state) : 'QUICK MATCH',
+    x + w - 14, y + 24,
+  );
+  c.textAlign = 'left';
+
+  let cy = y + 42;
+  if (challenge) {
+    c.fillStyle = 'rgba(200,230,255,0.85)';
+    c.font = `800 11px ${FONT}`;
+    c.fillText('POINTS BANKED', x + 16, cy);
+    c.textAlign = 'right';
+    c.fillStyle = '#ffffff';
+    c.font = `900 15px ${FONT}`;
+    c.fillText(`${state.challengePoints} / 40`, x + w - 14, cy);
+    c.textAlign = 'left';
+    roundRect(c, x + 16, cy + 7, w - 32, 12, 6);
+    c.fillStyle = 'rgba(255,255,255,0.14)';
+    c.fill();
+    roundRect(c, x + 16, cy + 7, (w - 32) * Math.min(1, state.challengePoints / 40), 12, 6);
+    c.fillStyle = '#e8b23a';
+    c.fill();
+    cy += 34;
+  } else if (state.winProbability !== null && state.winProbability !== undefined) {
+    const pct = Math.round(state.winProbability * 100);
+    c.fillStyle = 'rgba(200,230,255,0.85)';
+    c.font = `800 11px ${FONT}`;
+    c.fillText('WIN PROBABILITY', x + 16, cy);
+    c.textAlign = 'right';
+    c.fillStyle = '#ffffff';
+    c.font = `900 13px ${FONT}`;
+    c.fillText(`YOU ${pct}% — ${100 - pct}% ${opponent.short}`, x + w - 14, cy);
+    c.textAlign = 'left';
+    const barW = w - 32;
+    roundRect(c, x + 16, cy + 7, barW, 12, 6);
+    c.fillStyle = TEAMS[1].color;
+    c.fill();
+    c.save();
+    roundRect(c, x + 16, cy + 7, barW, 12, 6);
+    c.clip();
+    c.fillStyle = TEAMS[0].color;
+    c.fillRect(x + 16, cy + 7, barW * state.winProbability, 12);
+    c.restore();
+    cy += 34;
+  }
+
+  // Who is lying, and how the front of the house looks.
+  const pos = state.position;
+  c.font = `800 12px ${FONT}`;
+  if (pos && pos.lyingTeam >= 0) {
+    c.fillStyle = TEAMS[pos.lyingTeam].light;
+    const who = pos.lyingTeam === 0 ? 'YOU' : opponent.short;
+    c.fillText(
+      `LYING: ${who} ${pos.lyingPoints} · shot stone ${pos.shotStoneCm} cm · guards ${pos.guardCount}`,
+      x + 16, cy,
+    );
+  } else {
+    c.fillStyle = 'rgba(200,230,255,0.8)';
+    c.fillText('HOUSE EMPTY · first counter takes control', x + 16, cy);
+  }
+  cy += 12;
+
+  // Coach call on your turn; commentary booth otherwise.
+  roundRect(c, x + 14, cy, w - 28, 52, 10);
+  c.fillStyle = 'rgba(255,255,255,0.07)';
+  c.fill();
+  c.strokeStyle = 'rgba(255,210,62,0.45)';
+  c.lineWidth = 1.2;
+  c.stroke();
+  if (state.phase === 'aim' && state.coach) {
+    c.fillStyle = '#ffd23e';
+    c.font = `900 12.5px ${FONT}`;
+    c.fillText(state.coach.headline.toUpperCase(), x + 24, cy + 19);
+    c.fillStyle = 'rgba(230,244,255,0.95)';
+    c.font = `600 11.5px ${FONT}`;
+    wrapText(c, state.coach.detail, x + 24, cy + 36, w - 48, 14, 2);
+  } else {
+    const lines = state.commentaryFeed.latest(2);
+    c.fillStyle = '#7fd8ff';
+    c.font = `900 10.5px ${FONT}`;
+    c.fillText('COMMENTARY', x + 24, cy + 16);
+    c.fillStyle = 'rgba(230,244,255,0.95)';
+    c.font = `italic 600 11.5px ${FONT}`;
+    const text = lines.length ? lines[lines.length - 1].text : 'The booth is watching the ice.';
+    wrapText(c, text, x + 24, cy + 32, w - 48, 14, 2);
+  }
+  cy += 62;
+
+  // Recent shot log with grades.
+  const log = state.shotLog.slice(-3);
+  if (log.length) {
+    log.forEach((entry, i) => {
+      const ly = cy + i * 17;
+      c.beginPath();
+      c.arc(x + 22, ly - 4, 5, 0, Math.PI * 2);
+      c.fillStyle = TEAMS[entry.team].color;
+      c.fill();
+      c.fillStyle = 'rgba(230,244,255,0.92)';
+      c.font = `600 11.5px ${FONT}`;
+      c.fillText(entry.label, x + 34, ly);
+      c.textAlign = 'right';
+      c.fillStyle = entry.grade === 'S' || entry.grade === 'A' ? '#ffd23e' : 'rgba(200,230,255,0.75)';
+      c.font = `900 12px ${FONT}`;
+      c.fillText(entry.grade, x + w - 18, ly);
+      c.textAlign = 'left';
+    });
+    cy += log.length * 17 + 4;
+  }
+
+  // Ice report, or the sweep call while brushes are working.
+  c.font = `700 10.5px ${FONT}`;
+  if (state.sweeping) {
+    c.fillStyle = '#ffd23e';
+    c.fillText('SWEEPING — carry up, curl cut. Hold it!', x + 16, y + h - 12);
+  } else {
+    c.fillStyle = 'rgba(170,215,250,0.85)';
+    const ice = iceConditionAt(state.iceIndex);
+    c.fillText(describeIce(ice), x + 16, y + h - 12);
+  }
 }
 
 function drawBottomBar(c, state) {
@@ -652,11 +1066,19 @@ function drawBottomBar(c, state) {
   c.font = `600 13px ${FONT}`;
   c.fillText(state.messageSub, 80, 696);
 
-  // Power meter with named zones.
+  // Power meter with named zones, ticked for the current ice.
   const px = 560, pw = 330, py = 664;
   c.fillStyle = 'rgba(200,230,255,0.8)';
   c.font = `800 11px ${FONT}`;
   c.fillText('POWER', px, py - 6);
+  if (state.previewInfo && state.phase === 'aim') {
+    c.fillStyle = 'rgba(170,215,250,0.9)';
+    c.font = `700 10.5px ${FONT}`;
+    const split = state.previewInfo.hogSplitSec
+      ? ` · hog split ~${state.previewInfo.hogSplitSec.toFixed(1)}s`
+      : '';
+    c.fillText(`release ${state.previewInfo.releaseKmh.toFixed(1)} km/h${split}`, px + 52, py - 6);
+  }
   c.fillStyle = '#ffffff';
   c.font = `900 17px ${FONT}`;
   c.textAlign = 'right';
@@ -680,11 +1102,12 @@ function drawBottomBar(c, state) {
   c.lineWidth = 1.2;
   roundRect(c, px, py, pw, 16, 8);
   c.stroke();
-  // Zone ticks: guard ~34, draw ~46, takeout ~80.
+  // Zone ticks move with the ice: keen ice needs less weight, heavy more.
+  const guide = powerGuideForIce(iceConditionAt(state.iceIndex));
   c.fillStyle = 'rgba(220,240,255,0.85)';
   c.font = `700 10px ${FONT}`;
   c.textAlign = 'center';
-  for (const [v, label] of [[34, 'GUARD'], [46, 'DRAW'], [80, 'TAKEOUT']]) {
+  for (const [v, label] of [[guide.guard, 'GUARD'], [guide.draw, 'DRAW'], [guide.takeout, 'TAKEOUT']]) {
     const x = px + pw * v / 100;
     c.fillRect(x - 0.75, py - 3, 1.5, 22);
     c.fillText(label, x, py + 32);
@@ -745,7 +1168,6 @@ function drawBottomBar(c, state) {
     c.textAlign = 'left';
   }
 }
-
 
 function drawHeroStone(c, x, y, r, teamId, angle) {
   const team = TEAMS[teamId];
@@ -859,7 +1281,7 @@ function drawHouseCam(c, state, t) {
   if (lying.team >= 0) {
     c.fillStyle = TEAMS[lying.team].light;
     c.font = `900 13px ${FONT}`;
-    c.fillText(`LYING: ${TEAMS[lying.team].short} ${lying.points}`, x + w - 14, y + 25);
+    c.fillText(`LYING: ${lying.team === 0 ? 'YOU' : opponentOf(state).short} ${lying.points}`, x + w - 14, y + 25);
   } else {
     c.fillStyle = 'rgba(200,230,255,0.7)';
     c.font = `800 12px ${FONT}`;
@@ -922,7 +1344,11 @@ function drawBanner(c, state, t) {
   c.translate(W / 2, 152);
   c.scale(pop, pop);
   c.font = `900 46px ${FONT}`;
-  const tw = Math.max(c.measureText(b.title).width, 320) + 72;
+  const titleW = c.measureText(b.title).width;
+  c.font = `700 15px ${FONT}`;
+  const subW = c.measureText(b.sub).width;
+  c.font = `900 46px ${FONT}`;
+  const tw = Math.max(titleW, subW, 320) + 72;
   roundRect(c, -tw / 2, -42, tw, 88, 18);
   const g = c.createLinearGradient(0, -42, 0, 46);
   g.addColorStop(0, 'rgba(14,36,62,0.95)');
@@ -984,225 +1410,498 @@ function drawHelp(c, state) {
   if (!state.showHelp) return;
   c.fillStyle = 'rgba(4,12,24,0.72)';
   c.fillRect(0, 0, W, H);
-  panel(c, 320, 92, 640, 536, 20);
+  panel(c, 300, 76, 680, 568, 20);
   c.textAlign = 'center';
   c.fillStyle = '#ffffff';
   c.font = `900 34px ${FONT}`;
-  c.fillText('HOW TO PLAY', W / 2, 148);
+  c.fillText('HOW TO PLAY', W / 2, 132);
   c.fillStyle = '#7fd8ff';
   c.font = `700 15px ${FONT}`;
-  c.fillText('Four ends · four stones each · closest to the button scores', W / 2, 176);
+  c.fillText('Quick match, tournament ladder or button challenge — closest to the button scores', W / 2, 160);
   const rows = [
-    ['Aim', 'Mouse, or ← / →'],
-    ['Power', 'Mouse wheel, or W / S — guard ≈34, draw ≈46, takeout 80+'],
+    ['Aim', 'Mouse, or ← / → — the dotted line is the true path'],
+    ['Power', 'Mouse wheel, or W / S — zone ticks follow the ice'],
     ['Spin', 'Q / E sets curl from −2 to +2; stones bend late'],
     ['Deliver', 'Click or Space'],
     ['Sweep', 'Hold mouse / Space while sliding: farther, straighter'],
-    ['Difficulty', '1 / 2 / 3 on the title screen'],
-    ['Other', 'H help · M mute · R restart match'],
+    ['Coach', 'Match centre calls the percentage shot every turn'],
+    ['Replay', 'V replays your last delivery in slow motion'],
+    ['Title', 'T mode · 1–4 choose skip · I ice conditions'],
+    ['Other', 'H help · M mute · R restart · tied matches: extra end'],
   ];
   c.textAlign = 'left';
   rows.forEach(([k, v], i) => {
-    const y = 222 + i * 40;
+    const y = 214 + i * 36;
     c.fillStyle = '#ffd23e';
     c.font = `900 16px ${FONT}`;
-    c.fillText(k.toUpperCase(), 380, y);
+    c.fillText(k.toUpperCase(), 356, y);
     c.fillStyle = 'rgba(230,244,255,0.94)';
     c.font = `600 16px ${FONT}`;
-    c.fillText(v, 520, y);
+    c.fillText(v, 496, y);
   });
   c.fillStyle = 'rgba(200,230,255,0.85)';
   c.font = `600 15px ${FONT}`;
   c.textAlign = 'center';
-  c.fillText('The hammer team throws last. Stones short of the hog line,', W / 2, 522);
-  c.fillText('through the house or off the sheet are removed.', W / 2, 546);
+  c.fillText('The hammer team throws last. Stones short of the hog line,', W / 2, 556);
+  c.fillText('through the house or off the sheet are removed.', W / 2, 580);
   c.fillStyle = '#ffd23e';
   c.font = `900 16px ${FONT}`;
-  c.fillText('PRESS H OR CLICK TO CLOSE', W / 2, 592);
+  c.fillText('PRESS H OR CLICK TO CLOSE', W / 2, 618);
+}
+
+function drawTitleCard(c, x, y, w, h, selected, dimmed) {
+  c.save();
+  if (dimmed) c.globalAlpha = 0.5;
+  roundRect(c, x, y, w, h, 14);
+  const g = c.createLinearGradient(x, y, x, y + h);
+  g.addColorStop(0, selected ? 'rgba(58,44,10,0.92)' : 'rgba(16,44,74,0.88)');
+  g.addColorStop(1, selected ? 'rgba(38,28,6,0.92)' : 'rgba(9,28,50,0.88)');
+  c.fillStyle = g;
+  c.fill();
+  c.strokeStyle = selected ? '#ffd23e' : 'rgba(127,216,255,0.45)';
+  c.lineWidth = selected ? 2.6 : 1.3;
+  c.stroke();
+  c.restore();
+}
+
+function drawTitleOverlay(c, state, t) {
+  const shade = c.createLinearGradient(0, 0, 0, H);
+  shade.addColorStop(0, 'rgba(5,16,32,0.80)');
+  shade.addColorStop(0.55, 'rgba(6,20,40,0.68)');
+  shade.addColorStop(1, 'rgba(4,12,26,0.88)');
+  c.fillStyle = shade;
+  c.fillRect(0, 0, W, H);
+  // Animated aurora ribbons.
+  for (let band = 0; band < 3; band++) {
+    c.beginPath();
+    for (let x = -40; x <= W + 40; x += 18) {
+      const y = 20 + band * 24 + Math.sin(x / 230 + t * 0.7 + band * 1.7) * 16
+        + Math.sin(x / 71 - t * 0.4 + band) * 5;
+      if (x === -40) c.moveTo(x, y); else c.lineTo(x, y);
+    }
+    for (let x = W + 40; x >= -40; x -= 18) {
+      const y = 74 + band * 24 + Math.sin(x / 230 + t * 0.7 + band * 1.7) * 16;
+      c.lineTo(x, y);
+    }
+    c.closePath();
+    const g = c.createLinearGradient(0, 0, 0, 160);
+    g.addColorStop(0, band === 1 ? 'rgba(64,224,208,0.30)' : 'rgba(72,255,170,0.24)');
+    g.addColorStop(1, 'rgba(72,255,170,0)');
+    c.fillStyle = g;
+    c.fill();
+  }
+  drawHeroStone(c, 88, 108, 50, 0, 0.5);
+  drawHeroStone(c, 1204, 626, 44, 1, -0.7);
+
+  c.textAlign = 'center';
+  const titleGrad = c.createLinearGradient(0, 56, 0, 140);
+  titleGrad.addColorStop(0, '#ffffff');
+  titleGrad.addColorStop(0.65, '#bfe9ff');
+  titleGrad.addColorStop(1, '#5ec8ff');
+  c.shadowColor = 'rgba(64,180,255,0.75)';
+  c.shadowBlur = 24;
+  c.fillStyle = titleGrad;
+  c.font = `900 82px ${FONT}`;
+  c.fillText('FROSTLINE', W / 2, 134);
+  c.shadowBlur = 0;
+  c.fillStyle = '#ffd23e';
+  c.font = `900 30px ${FONT}`;
+  c.fillText('C U R L I N G', W / 2, 176);
+  c.fillStyle = 'rgba(230,244,255,0.95)';
+  c.font = `700 16.5px ${FONT}`;
+  c.fillText('Out-draw, out-hit and out-sweep four AI skips at the Aurora Arena', W / 2, 206);
+
+  // Mode cards.
+  const modeRow = TITLE_LAYOUT.modeCards;
+  GAME_MODES.forEach((mode, i) => {
+    const x = titleCardX(modeRow, i);
+    const selected = state.modeIndex === i;
+    drawTitleCard(c, x, modeRow.y, modeRow.w, modeRow.h, selected, false);
+    c.fillStyle = selected ? '#ffd23e' : '#ffffff';
+    c.font = `900 19px ${FONT}`;
+    c.fillText(mode.name, x + modeRow.w / 2, modeRow.y + 30);
+    c.fillStyle = 'rgba(220,240,255,0.92)';
+    c.font = `600 13px ${FONT}`;
+    c.fillText(mode.tagline, x + modeRow.w / 2, modeRow.y + 52);
+    c.fillStyle = selected ? '#ffe98a' : '#7fd8ff';
+    c.font = `800 11px ${FONT}`;
+    c.fillText(mode.meta, x + modeRow.w / 2, modeRow.y + 69);
+  });
+  c.fillStyle = 'rgba(190,220,245,0.8)';
+  c.font = `700 11.5px ${FONT}`;
+  c.fillText('MODE — CLICK A CARD OR PRESS T', W / 2, modeRow.y - 10);
+
+  // Opponent cards with personality ratings.
+  const oppRow = TITLE_LAYOUT.opponentCards;
+  const challengeMode = currentModeOf(state).id === 'challenge';
+  c.fillStyle = '#7fd8ff';
+  c.font = `900 12px ${FONT}`;
+  c.fillText(
+    currentModeOf(state).id === 'tournament'
+      ? 'TOURNAMENT LADDER — PIP, THEN AURORA AI, THEN SNIPER SOL'
+      : 'CHOOSE YOUR SKIP — CLICK OR PRESS 1–4',
+    W / 2, oppRow.y - 12,
+  );
+  OPPONENTS.forEach((opponent, i) => {
+    const x = titleCardX(oppRow, i);
+    const selected = state.opponentIndex === i && !challengeMode;
+    drawTitleCard(c, x, oppRow.y, oppRow.w, oppRow.h, selected, challengeMode);
+    c.save();
+    if (challengeMode) c.globalAlpha = 0.55;
+    // Avatar disc with initials.
+    const disc = c.createRadialGradient(x + 34, oppRow.y + 26, 4, x + 38, oppRow.y + 30, 24);
+    disc.addColorStop(0, TEAMS[1].light);
+    disc.addColorStop(1, TEAMS[1].dark);
+    c.beginPath(); c.arc(x + 38, oppRow.y + 30, 22, 0, Math.PI * 2);
+    c.fillStyle = disc; c.fill();
+    c.strokeStyle = 'rgba(255,255,255,0.6)';
+    c.lineWidth = 1.4; c.stroke();
+    c.fillStyle = '#ffffff';
+    c.font = `900 15px ${FONT}`;
+    c.fillText(opponent.initials, x + 38, oppRow.y + 36);
+    c.textAlign = 'left';
+    c.fillStyle = selected ? '#ffd23e' : '#ffffff';
+    c.font = `900 14.5px ${FONT}`;
+    c.fillText(opponent.name, x + 68, oppRow.y + 26);
+    c.fillStyle = '#7fd8ff';
+    c.font = `800 11px ${FONT}`;
+    c.fillText(`RATING ${opponent.rating}`, x + 68, oppRow.y + 43);
+    c.fillStyle = 'rgba(220,240,255,0.9)';
+    c.font = `600 11.5px ${FONT}`;
+    c.textAlign = 'center';
+    wrapText(c, opponent.style, x + oppRow.w / 2, oppRow.y + 62, oppRow.w - 22, 13, 1);
+    // Personality bars: aggression vs guarding.
+    const bar = (label, value, by) => {
+      c.textAlign = 'left';
+      c.fillStyle = 'rgba(200,230,255,0.8)';
+      c.font = `800 9px ${FONT}`;
+      c.fillText(label, x + 16, by + 3);
+      roundRect(c, x + 58, by - 4, oppRow.w - 76, 7, 3.5);
+      c.fillStyle = 'rgba(255,255,255,0.16)';
+      c.fill();
+      roundRect(c, x + 58, by - 4, (oppRow.w - 76) * value, 7, 3.5);
+      c.fillStyle = label === 'HIT' ? '#ff8fa3' : '#7fd8ff';
+      c.fill();
+    };
+    bar('HIT', opponent.aggression, oppRow.y + 76);
+    bar('GUARD', opponent.guardBias, oppRow.y + 88);
+    c.restore();
+    c.textAlign = 'center';
+  });
+
+  // Ice condition pills.
+  const iceRow = TITLE_LAYOUT.icePills;
+  c.fillStyle = '#7fd8ff';
+  c.font = `900 12px ${FONT}`;
+  c.fillText('ICE CONDITIONS — CLICK OR PRESS I', W / 2, iceRow.y - 10);
+  ICE_CONDITIONS.forEach((ice, i) => {
+    const x = titleCardX(iceRow, i);
+    const selected = state.iceIndex === i;
+    roundRect(c, x, iceRow.y, iceRow.w, iceRow.h, 19);
+    c.fillStyle = selected ? '#e8b23a' : 'rgba(16,44,74,0.88)';
+    c.fill();
+    c.strokeStyle = selected ? '#ffd23e' : 'rgba(127,216,255,0.5)';
+    c.lineWidth = selected ? 2.4 : 1.3;
+    c.stroke();
+    c.fillStyle = selected ? '#3a2703' : '#dcefff';
+    c.font = `900 14px ${FONT}`;
+    c.fillText(`${ice.name} · ${ice.temperatureC.toFixed(1)}°C`, x + iceRow.w / 2, iceRow.y + 24);
+  });
+  c.fillStyle = 'rgba(210,235,255,0.92)';
+  c.font = `600 13.5px ${FONT}`;
+  c.fillText(iceConditionAt(state.iceIndex).tagline, W / 2, iceRow.y + iceRow.h + 24);
+
+  const pulse = 0.72 + Math.sin(t * 3.4) * 0.28;
+  c.globalAlpha = pulse;
+  c.fillStyle = '#ffd23e';
+  c.font = `900 24px ${FONT}`;
+  c.fillText('CLICK OR PRESS ENTER TO PLAY', W / 2, 592);
+  c.globalAlpha = 1;
+  c.fillStyle = 'rgba(190,220,245,0.8)';
+  c.font = `600 12.5px ${FONT}`;
+  c.fillText(
+    'Mouse aims · wheel power · Q/E spin · sweep with mouse/Space · coach, button cam, commentary & replay (V) · H help · M mute',
+    W / 2, 620,
+  );
+}
+
+function drawShotMap(c, state, cx, cy, radius) {
+  const { points, offMap } = shotMapPoints(state.stats);
+  c.save();
+  c.beginPath(); c.arc(cx, cy, radius + 8, 0, Math.PI * 2);
+  c.fillStyle = 'rgba(230,244,253,0.97)';
+  c.fill();
+  c.strokeStyle = 'rgba(130,195,255,0.5)';
+  c.lineWidth = 1.4;
+  c.stroke();
+  const scale = radius / (HOUSE.r12 + 24);
+  const ring = (r, color) => {
+    c.beginPath(); c.arc(cx, cy, r * scale, 0, Math.PI * 2);
+    c.fillStyle = color; c.fill();
+  };
+  ring(HOUSE.r12, 'rgba(24,92,180,0.94)');
+  ring(HOUSE.r8, 'rgba(248,252,255,0.97)');
+  ring(HOUSE.r4, 'rgba(210,36,54,0.95)');
+  ring(HOUSE.button, 'rgba(255,255,255,0.98)');
+  for (const point of points) {
+    const px = cx + point.dx * scale;
+    const py = cy + point.dy * scale;
+    c.beginPath(); c.arc(px, py, 6.5, 0, Math.PI * 2);
+    c.fillStyle = TEAMS[0].color;
+    c.fill();
+    c.strokeStyle = point.grade === 'S' ? '#ffd23e' : 'rgba(255,255,255,0.9)';
+    c.lineWidth = point.grade === 'S' ? 2.6 : 1.4;
+    c.stroke();
+    c.fillStyle = '#ffffff';
+    c.font = `900 8px ${FONT}`;
+    c.textAlign = 'center';
+    c.fillText(point.grade, px, py + 2.8);
+  }
+  c.restore();
+  c.textAlign = 'center';
+  c.fillStyle = '#7fd8ff';
+  c.font = `900 11px ${FONT}`;
+  c.fillText(`SHOT MAP · YOUR FINISHES${offMap ? ` · ${offMap} OFF MAP` : ''}`, cx, cy + radius + 26);
+}
+
+function drawMatchOverOverlay(c, state, t) {
+  const mode = currentModeOf(state);
+  const opponent = opponentOf(state);
+  const challenge = mode.id === 'challenge';
+  const winner = state.winner;
+  const summary = summariseMatchStats(state.stats);
+  panel(c, 180, 92, 640, 520, 22);
+  c.textAlign = 'center';
+  if (winner === 0 && !challenge) drawTrophy(c, 500, 162, 0.92);
+  if (challenge) drawTrophy(c, 500, 162, 0.92);
+
+  // Match grade badge, top-right of the panel.
+  const grade = challenge && state.challengeResult
+    ? state.challengeResult.grade
+    : summary.matchGrade;
+  c.beginPath(); c.arc(748, 150, 34, 0, Math.PI * 2);
+  c.fillStyle = 'rgba(58,44,10,0.95)';
+  c.fill();
+  c.strokeStyle = '#ffd23e';
+  c.lineWidth = 2.6;
+  c.stroke();
+  c.fillStyle = '#ffd23e';
+  c.font = `900 34px ${FONT}`;
+  c.fillText(grade, 748, 163);
+  c.font = `800 9.5px ${FONT}`;
+  c.fillText('MATCH GRADE', 748, 196);
+
+  c.fillStyle = '#7fd8ff';
+  c.font = `900 14px ${FONT}`;
+  const kicker = challenge
+    ? 'BUTTON CHALLENGE COMPLETE'
+    : state.tournamentOutcome === 'champion'
+      ? 'TOURNAMENT CHAMPION OF THE AURORA ARENA'
+      : state.tournamentOutcome === 'eliminated'
+        ? 'TOURNAMENT RUN ENDED'
+        : winner === 0
+          ? 'CHAMPION OF THE AURORA ARENA'
+          : 'MATCH RESULT';
+  c.fillText(kicker, 500, 228);
+  c.font = `900 46px ${FONT}`;
+  c.shadowBlur = 18;
+  if (challenge) {
+    c.fillStyle = '#ff8fa3';
+    c.shadowColor = TEAMS[0].color;
+    c.fillText(state.challengeResult ? state.challengeResult.title : 'CHALLENGE DONE', 500, 274);
+  } else {
+    c.fillStyle = winner === 0 ? TEAMS[0].light : TEAMS[1].light;
+    c.shadowColor = TEAMS[winner].color;
+    c.fillText(winner === 0 ? 'YOU WIN!' : `${opponent.name} WINS`, 500, 274);
+  }
+  c.shadowBlur = 0;
+  c.fillStyle = '#ffffff';
+  c.font = `900 34px ${FONT}`;
+  c.fillText(
+    challenge ? `${state.challengePoints} / 40 PTS` : `${state.scores[0]} — ${state.scores[1]}`,
+    500, 316,
+  );
+
+  // Performance tiles, left column.
+  const tiles = [
+    ['HOUSE ACCURACY', `${state.stats.inHouse}/${summary.shots} · ${formatPercent(summary.houseAccuracyPct)}`],
+    ['DRAW SUCCESS', formatPercent(summary.drawPct)],
+    ['TAKEOUTS', `${summary.takeouts} · ${formatPercent(summary.takeoutPct)}`],
+    ['GUARD SUCCESS', formatPercent(summary.guardPct)],
+    ['BUTTON STONES', String(summary.buttonStones)],
+    ['CLOSEST / AVG', summary.closestCm === null ? '—' : `${summary.closestCm} / ${summary.averageDistanceCm} CM`],
+  ];
+  tiles.forEach(([label, value], i) => {
+    const bx = 212 + (i % 2) * 168;
+    const by = 338 + Math.floor(i / 2) * 62;
+    roundRect(c, bx, by, 156, 52, 11);
+    c.fillStyle = 'rgba(255,255,255,0.08)';
+    c.fill();
+    c.strokeStyle = 'rgba(130,195,255,0.35)';
+    c.lineWidth = 1.2;
+    c.stroke();
+    c.fillStyle = '#7fd8ff';
+    c.font = `900 10px ${FONT}`;
+    c.fillText(label, bx + 78, by + 18);
+    c.fillStyle = '#ffffff';
+    c.font = `900 19px ${FONT}`;
+    c.fillText(value, bx + 78, by + 42);
+  });
+
+  // Shot map, right column.
+  drawShotMap(c, state, 684, 404, 82);
+
+  // Tournament bracket strip, or end-by-end line for other modes.
+  if (mode.id === 'tournament' && state.tournament) {
+    const lines = tournamentBracketLines(state.tournament);
+    c.font = `800 12.5px ${FONT}`;
+    lines.forEach((line, i) => {
+      const y = 534 + i * 19;
+      c.textAlign = 'left';
+      c.fillStyle = line.won === true ? '#8ff5c8' : line.won === false ? '#ff8fa3' : 'rgba(210,235,255,0.85)';
+      c.fillText(line.text, 232, y);
+      c.textAlign = 'right';
+      c.fillText(line.status, 768, y);
+    });
+    c.textAlign = 'center';
+  } else if (!challenge) {
+    c.fillStyle = 'rgba(210,235,255,0.9)';
+    c.font = `700 13px ${FONT}`;
+    const endsLine = state.endScores
+      .map((row, i) => (row ? `E${i + 1} ${row[0]}–${row[1]}` : null))
+      .filter(Boolean)
+      .join('   ·   ');
+    c.fillText(endsLine, 500, 548);
+  }
+
+  c.fillStyle = '#ffd23e';
+  c.font = `900 17px ${FONT}`;
+  let prompt = 'PRESS R OR CLICK TO PLAY AGAIN · V FOR REPLAY';
+  if (mode.id === 'tournament') {
+    if (state.tournamentOutcome === 'advance') {
+      const next = currentTournamentRound(state.tournament);
+      prompt = `PRESS ENTER FOR THE ${next ? next.name : 'NEXT ROUND'} · V FOR REPLAY`;
+    } else {
+      prompt = 'PRESS ENTER TO RETURN TO THE TITLE · V FOR REPLAY';
+    }
+  }
+  c.fillText(prompt, 500, 598);
+}
+
+function drawEndSummaryOverlay(c, state, t) {
+  const r = state.lastResult;
+  const opponent = opponentOf(state);
+  panel(c, 270, 168, 500, 344, 20);
+  c.textAlign = 'center';
+  c.fillStyle = '#7fd8ff';
+  c.font = `900 16px ${FONT}`;
+  c.fillText(
+    state.end > state.baseEnds || state.extraEnd && state.end >= state.baseEnds
+      ? `END ${state.end} COMPLETE`
+      : `END ${state.end} COMPLETE`,
+    520, 216,
+  );
+  c.fillStyle = !r || r.team === -1 ? '#ffffff' : TEAMS[r.team].light;
+  c.font = `900 42px ${FONT}`;
+  c.fillText(
+    !r || r.team === -1
+      ? 'BLANK END'
+      : r.team === 0
+        ? `YOU SCORE ${r.points}`
+        : `${opponent.short} SCORES ${r.points}`,
+    520, 268,
+  );
+  c.fillStyle = '#ffffff';
+  c.font = `900 34px ${FONT}`;
+  c.fillText(`${state.scores[0]} — ${state.scores[1]}`, 520, 316);
+  c.fillStyle = 'rgba(210,235,255,0.92)';
+  c.font = `600 14.5px ${FONT}`;
+  let y = 350;
+  if (r && r.counting.length > 0) {
+    const dists = r.ranked.slice(0, r.counting.length)
+      .map((e) => `${Math.round(e.d * 1.22)} cm`).join(' · ');
+    c.fillText(`Counting stones: ${dists} from the button`, 520, y);
+    y += 26;
+  }
+  const tied = state.scores[0] === state.scores[1];
+  if (state.extraEnd && tied && state.end >= state.baseEnds) {
+    c.fillStyle = '#ffd23e';
+    c.font = `900 16px ${FONT}`;
+    c.fillText('TIED — EXTRA END, WINNER TAKES THE MATCH', 520, y);
+    y += 26;
+  } else {
+    c.fillText(
+      !r || r.team === -1
+        ? `Hammer stays with ${state.nextHammer === 0 ? 'YOU' : opponent.name}.`
+        : `${state.nextHammer === 0 ? 'YOU take' : `${opponent.name} takes`} the hammer next end.`,
+      520, y,
+    );
+    y += 26;
+  }
+  if (state.winProbability !== null && state.winProbability !== undefined) {
+    const pct = Math.round(state.winProbability * 100);
+    c.fillStyle = 'rgba(170,215,250,0.95)';
+    c.font = `800 13px ${FONT}`;
+    c.fillText(`WIN PROBABILITY — YOU ${pct}% · ${opponent.short} ${100 - pct}%`, 520, y);
+    y += 24;
+  }
+  const lines = state.commentaryFeed.latest(1);
+  if (lines.length) {
+    c.fillStyle = 'rgba(230,244,255,0.9)';
+    c.font = `italic 600 13.5px ${FONT}`;
+    wrapText(c, lines[0].text, 520, y, 440, 17, 2);
+  }
+  c.fillStyle = '#ffd23e';
+  c.font = `900 17px ${FONT}`;
+  c.fillText(
+    state.extraEnd && tied ? 'PRESS ENTER FOR THE EXTRA END' : 'PRESS ENTER OR CLICK FOR THE NEXT END',
+    520, 486,
+  );
 }
 
 function drawOverlay(c, state, t) {
   if (state.phase === 'title') {
-    const shade = c.createLinearGradient(0, 0, 0, H);
-    shade.addColorStop(0, 'rgba(5,16,32,0.78)');
-    shade.addColorStop(0.55, 'rgba(6,20,40,0.66)');
-    shade.addColorStop(1, 'rgba(4,12,26,0.86)');
-    c.fillStyle = shade;
-    c.fillRect(0, 0, W, H);
-    // Animated aurora ribbons.
-    for (let band = 0; band < 3; band++) {
-      c.beginPath();
-      for (let x = -40; x <= W + 40; x += 18) {
-        const y = 26 + band * 26 + Math.sin(x / 230 + t * 0.7 + band * 1.7) * 18
-          + Math.sin(x / 71 - t * 0.4 + band) * 5;
-        if (x === -40) c.moveTo(x, y); else c.lineTo(x, y);
-      }
-      for (let x = W + 40; x >= -40; x -= 18) {
-        const y = 84 + band * 26 + Math.sin(x / 230 + t * 0.7 + band * 1.7) * 18;
-        c.lineTo(x, y);
-      }
-      c.closePath();
-      const g = c.createLinearGradient(0, 0, 0, 170);
-      g.addColorStop(0, band === 1 ? 'rgba(64,224,208,0.30)' : 'rgba(72,255,170,0.24)');
-      g.addColorStop(1, 'rgba(72,255,170,0)');
-      c.fillStyle = g;
-      c.fill();
-    }
-    // Hero stones framing the title.
-    drawHeroStone(c, 118, 548, 96, 0, 0.5);
-    drawHeroStone(c, 1172, 142, 78, 1, -0.7);
-    drawHeroStone(c, 1128, 612, 44, 0, 2.1);
-    c.textAlign = 'center';
-    const titleGrad = c.createLinearGradient(0, 120, 0, 215);
-    titleGrad.addColorStop(0, '#ffffff');
-    titleGrad.addColorStop(0.65, '#bfe9ff');
-    titleGrad.addColorStop(1, '#5ec8ff');
-    c.shadowColor = 'rgba(64,180,255,0.75)';
-    c.shadowBlur = 26;
-    c.fillStyle = titleGrad;
-    c.font = `900 98px ${FONT}`;
-    c.fillText('FROSTLINE', W / 2, 208);
-    c.shadowBlur = 0;
-    c.fillStyle = '#ffd23e';
-    c.font = `900 34px ${FONT}`;
-    c.fillText('C U R L I N G', W / 2, 256);
-    c.fillStyle = 'rgba(230,244,255,0.95)';
-    c.font = `700 18px ${FONT}`;
-    c.fillText('Out-draw, out-hit and out-sweep Aurora AI over four ends', W / 2, 294);
-    // Feature chips.
-    const chips = ['AI OPPONENT', 'SPIN & CURL', 'SWEEP THE ICE', 'BUTTON CAM', 'SHOT PROJECTION'];
-    c.font = `900 13px ${FONT}`;
-    const widths = chips.map((label) => c.measureText(label).width + 34);
-    let chipX = W / 2 - (widths.reduce((a, b) => a + b, 0) + (chips.length - 1) * 12) / 2;
-    chips.forEach((label, i) => {
-      roundRect(c, chipX, 316, widths[i], 34, 17);
-      c.fillStyle = 'rgba(16,44,74,0.88)';
-      c.fill();
-      c.strokeStyle = 'rgba(127,216,255,0.55)';
-      c.lineWidth = 1.4;
-      c.stroke();
-      c.fillStyle = '#cfeeff';
-      c.fillText(label, chipX + widths[i] / 2, 338);
-      chipX += widths[i] + 12;
-    });
-    c.fillStyle = 'rgba(210,235,255,0.92)';
-    c.font = `600 16px ${FONT}`;
-    c.fillText('Mouse aims · wheel / W S power · Q / E spin · click or Space delivers', W / 2, 392);
-    c.fillText('Hold mouse or Space while your stone slides to sweep: farther and straighter', W / 2, 418);
-    // Difficulty selector.
-    c.fillStyle = '#7fd8ff';
-    c.font = `900 13px ${FONT}`;
-    c.fillText('AURORA AI DIFFICULTY — CLICK OR PRESS 1 / 2 / 3', W / 2, 460);
-    ['ROOKIE', 'CLUB', 'CHAMPION'].forEach((label, i) => {
-      const cx = 440 + i * 200;
-      const selected = state.difficulty === i;
-      roundRect(c, cx - 92, 478, 184, 44, 22);
-      c.fillStyle = selected ? '#e8b23a' : 'rgba(16,44,74,0.88)';
-      c.fill();
-      c.strokeStyle = selected ? '#ffd23e' : 'rgba(127,216,255,0.5)';
-      c.lineWidth = selected ? 2.6 : 1.4;
-      c.stroke();
-      c.fillStyle = selected ? '#3a2703' : '#dcefff';
-      c.font = `900 17px ${FONT}`;
-      c.fillText(`${i + 1} · ${label}`, cx, 506);
-    });
-    const pulse = 0.72 + Math.sin(t * 3.4) * 0.28;
-    c.globalAlpha = pulse;
-    c.fillStyle = '#ffd23e';
-    c.font = `900 25px ${FONT}`;
-    c.fillText('CLICK OR PRESS ENTER TO PLAY', W / 2, 578);
-    c.globalAlpha = 1;
-    c.fillStyle = 'rgba(190,220,245,0.75)';
-    c.font = `600 13px ${FONT}`;
-    c.fillText('H help · M mute · R restart · runs fully offline', W / 2, 614);
-    return;
+    drawTitleOverlay(c, state, t);
+  } else if (state.phase === 'match-over') {
+    drawMatchOverOverlay(c, state, t);
+  } else if (state.phase === 'end-summary') {
+    drawEndSummaryOverlay(c, state, t);
   }
-  if (state.phase === 'end-summary' || state.phase === 'match-over') {
-    const r = state.lastResult;
-    if (state.phase === 'match-over') {
-      const winner = state.winner;
-      panel(c, 250, 118, 520, 464, 22);
-      c.textAlign = 'center';
-      if (winner === 0) drawTrophy(c, 510, 196, 1.05);
-      c.fillStyle = '#7fd8ff';
-      c.font = `900 15px ${FONT}`;
-      c.fillText(winner === 0 ? 'CHAMPION OF THE AURORA ARENA' : 'MATCH RESULT', 510, winner === 0 ? 268 : 176);
-      c.fillStyle = winner === -1 ? '#ffffff' : TEAMS[winner].light;
-      c.font = `900 52px ${FONT}`;
-      c.shadowColor = winner >= 0 ? TEAMS[winner].color : 'transparent';
-      c.shadowBlur = 20;
-      c.fillText(winner === -1 ? 'IT IS A DRAW' : winner === 0 ? 'YOU WIN!' : 'AURORA AI WINS', 510, winner === 0 ? 322 : 232);
-      c.shadowBlur = 0;
-      c.fillStyle = '#ffffff';
-      c.font = `900 38px ${FONT}`;
-      c.fillText(`${state.scores[0]} — ${state.scores[1]}`, 510, winner === 0 ? 368 : 284);
-      // Match stats grid.
-      const st = state.stats;
-      const acc = st.shots ? Math.round(100 * st.inHouse / st.shots) : 0;
-      const boxes = [
-        ['HOUSE ACCURACY', `${st.inHouse}/${st.shots} · ${acc}%`],
-        ['TAKEOUTS', String(st.takeouts)],
-        ['BUTTON STONES', String(st.button)],
-        ['CLOSEST STONE', st.bestCm >= 999 ? '—' : `${st.bestCm} CM`],
-      ];
-      boxes.forEach(([label, value], i) => {
-        const bx = 292 + (i % 2) * 224;
-        const by = 392 + Math.floor(i / 2) * 66;
-        roundRect(c, bx, by, 208, 56, 12);
-        c.fillStyle = 'rgba(255,255,255,0.08)';
-        c.fill();
-        c.strokeStyle = 'rgba(130,195,255,0.35)';
-        c.lineWidth = 1.2;
-        c.stroke();
-        c.fillStyle = '#7fd8ff';
-        c.font = `900 11px ${FONT}`;
-        c.fillText(label, bx + 104, by + 20);
-        c.fillStyle = '#ffffff';
-        c.font = `900 22px ${FONT}`;
-        c.fillText(value, bx + 104, by + 46);
-      });
-      c.fillStyle = '#ffd23e';
-      c.font = `900 19px ${FONT}`;
-      c.fillText('PRESS R OR CLICK TO PLAY AGAIN', 510, 556);
-    } else {
-      panel(c, 270, 180, 500, 310, 20);
-      c.textAlign = 'center';
-      c.fillStyle = '#7fd8ff';
-      c.font = `900 16px ${FONT}`;
-      c.fillText(`END ${state.end} COMPLETE`, 520, 228);
-      c.fillStyle = r.team === -1 ? '#ffffff' : TEAMS[r.team].light;
-      c.font = `900 44px ${FONT}`;
-      c.fillText(
-        r.team === -1 ? 'BLANK END' : `${TEAMS[r.team].name} SCORE${r.team === 0 ? '' : 'S'} ${r.points}`,
-        520, 282,
-      );
-      c.fillStyle = '#ffffff';
-      c.font = `900 34px ${FONT}`;
-      c.fillText(`${state.scores[0]} — ${state.scores[1]}`, 520, 332);
-      c.fillStyle = 'rgba(210,235,255,0.92)';
-      c.font = `600 15px ${FONT}`;
-      if (r.counting.length > 0) {
-        const dists = r.ranked.slice(0, r.counting.length)
-          .map((e) => `${Math.round(e.d * 1.22)} cm`).join(' · ');
-        c.fillText(`Counting stones: ${dists} from the button`, 520, 366);
-      }
-      const nextHammer = TEAMS[state.nextHammer];
-      c.fillText(
-        r.team === -1
-          ? `Hammer stays with ${nextHammer.name}.`
-          : `${nextHammer.name} take${state.nextHammer === 0 ? '' : 's'} the hammer next end.`,
-        520, 394,
-      );
-      c.fillStyle = '#ffd23e';
-      c.font = `900 18px ${FONT}`;
-      c.fillText('PRESS ENTER OR CLICK FOR THE NEXT END', 520, 448);
-    }
-  }
+}
+
+function drawReplayBug(c, state) {
+  if (state.phase !== 'replay' || !state.replayPlayer) return;
+  const label = `REPLAY · ${state.replayPlayer.recording.label}`;
+  c.font = `900 14px ${FONT}`;
+  const tw = c.measureText(label).width + 64;
+  roundRect(c, W / 2 - tw / 2, 88, tw, 36, 18);
+  c.fillStyle = 'rgba(9,28,50,0.94)';
+  c.fill();
+  c.strokeStyle = '#ffd23e';
+  c.lineWidth = 1.8;
+  c.stroke();
+  c.beginPath(); c.arc(W / 2 - tw / 2 + 22, 106, 6, 0, Math.PI * 2);
+  c.fillStyle = '#e63946';
+  c.fill();
+  c.textAlign = 'center';
+  c.fillStyle = '#ffffff';
+  c.fillText(label, W / 2 + 12, 111);
+  // Progress bar along the bottom of the sheet.
+  roundRect(c, 340, 632, 600, 7, 3.5);
+  c.fillStyle = 'rgba(255,255,255,0.25)';
+  c.fill();
+  roundRect(c, 340, 632, 600 * replayProgress(state.replayPlayer), 7, 3.5);
+  c.fillStyle = '#ffd23e';
+  c.fill();
+  c.fillStyle = 'rgba(230,244,255,0.9)';
+  c.font = `700 12px ${FONT}`;
+  c.fillText('CLICK OR PRESS V TO EXIT REPLAY', W / 2, 624);
 }
 
 export function render(c, state, t) {
   if (!iceCanvas) buildIce();
   c.drawImage(iceCanvas, 0, 0);
+  const replaying = state.phase === 'replay' && state.replayPlayer;
 
   // Stone tracks and the brush trail sit on the ice, under the stones.
   drawBrushTrail(c, state.brushTrail);
@@ -1218,17 +1917,27 @@ export function render(c, state, t) {
   }
 
   if (state.phase === 'aim' || state.phase === 'ai-aim') drawAim(c, state, t);
+  drawThrowerAndSkip(c, state, t);
 
-  // Gold rings mark the stones currently counting, live during play.
-  const lying = scoreEnd(state.stones.filter((st) => st !== state.currentStone));
-  const highlight = new Set([...state.countingIds, ...lying.counting.map((st) => st.id)]);
-  const sorted = [...state.stones].filter((st) => !st.dead).sort((a, b) => a.y - b.y);
-  for (const st of sorted) drawStone(c, st, t, highlight.has(st.id));
-
-  if (state.phase === 'aim' || state.phase === 'ai-aim') drawProjectionChip(c, state);
-  drawImpact(c, state);
-  if (state.sweeping && state.activeStone && !state.activeStone.dead) {
-    drawBroom(c, state.activeStone, t, state.turnTeam);
+  if (replaying) {
+    // Ghost stones from the recording, over a dimmed live sheet.
+    c.fillStyle = 'rgba(6,18,36,0.28)';
+    c.fillRect(SHEET.left, SHEET.top, SHEET.right - SHEET.left, SHEET.bottom - SHEET.top);
+    const ghosts = replayFrameAt(state.replayPlayer.recording, state.replayPlayer.time)
+      .map((g) => ({ ...g, dead: false }))
+      .sort((a, b) => a.y - b.y);
+    for (const ghost of ghosts) drawStone(c, ghost, t, false);
+  } else {
+    // Gold rings mark the stones currently counting, live during play.
+    const lying = scoreEnd(state.stones.filter((st) => st !== state.currentStone));
+    const highlight = new Set([...state.countingIds, ...lying.counting.map((st) => st.id)]);
+    const sorted = [...state.stones].filter((st) => !st.dead).sort((a, b) => a.y - b.y);
+    for (const st of sorted) drawStone(c, st, t, highlight.has(st.id));
+    if (state.phase === 'aim' || state.phase === 'ai-aim') drawProjectionChip(c, state);
+    drawImpact(c, state);
+    if (state.sweeping && state.activeStone && !state.activeStone.dead) {
+      drawBroom(c, state.activeStone, t, state.turnTeam);
+    }
   }
 
   // Ice spray particles.
@@ -1241,13 +1950,17 @@ export function render(c, state, t) {
   }
   c.globalAlpha = 1;
 
-  drawHouseCam(c, state, t);
+  if (!replaying) {
+    drawHouseCam(c, state, t);
+    drawMatchCentre(c, state, t);
+  }
   if (state.phase !== 'title') {
     drawScoreboard(c, state);
     drawBottomBar(c, state);
   }
-  drawBanner(c, state, t);
+  if (!replaying) drawBanner(c, state, t);
   drawOverlay(c, state, t);
+  drawReplayBug(c, state);
   drawConfetti(c, state);
   drawHelp(c, state);
 }

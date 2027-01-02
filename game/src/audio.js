@@ -133,3 +133,74 @@ export function cheer() {
     osc.stop(at + 0.65);
   });
 }
+
+// A short crowd gasp for a stone that just misses or a takeout that
+// rattles around the house: breathy noise sweeping up then falling away.
+export function gasp() {
+  if (muted || !ensure()) return;
+  const t = ctx.currentTime;
+  const len = ctx.sampleRate * 0.7;
+  const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+  const data = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+  const src = ctx.createBufferSource();
+  src.buffer = buf;
+  const bp = ctx.createBiquadFilter();
+  bp.type = 'bandpass';
+  bp.Q.value = 1.1;
+  bp.frequency.setValueAtTime(900, t);
+  bp.frequency.exponentialRampToValueAtTime(1700, t + 0.18);
+  bp.frequency.exponentialRampToValueAtTime(800, t + 0.65);
+  const gain = ctx.createGain();
+  gain.gain.setValueAtTime(0.0001, t);
+  gain.gain.exponentialRampToValueAtTime(0.09, t + 0.16);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.68);
+  src.connect(bp).connect(gain).connect(ctx.destination);
+  src.start(t);
+  src.stop(t + 0.72);
+}
+
+// Polite arena applause for a well-made shot: many tiny filtered noise
+// claps at irregular intervals, swelling and settling.
+export function applause(strength = 1) {
+  if (muted || !ensure()) return;
+  const t = ctx.currentTime;
+  const claps = Math.round(26 * strength);
+  for (let i = 0; i < claps; i++) {
+    const at = t + Math.random() * 1.1;
+    const gain = ctx.createGain();
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 1300 + Math.random() * 900;
+    bp.Q.value = 2.2;
+    const len = Math.floor(ctx.sampleRate * 0.05);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let j = 0; j < len; j++) {
+      data[j] = (Math.random() * 2 - 1) * (1 - j / len);
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    gain.gain.setValueAtTime(0.05 + Math.random() * 0.05, at);
+    gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.09);
+    src.connect(bp).connect(gain).connect(ctx.destination);
+    src.start(at);
+    src.stop(at + 0.1);
+  }
+}
+
+// Soft UI tick for title-screen card selection.
+export function uiClick() {
+  if (muted || !ensure()) return;
+  const t = ctx.currentTime;
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.type = 'sine';
+  osc.frequency.setValueAtTime(880, t);
+  osc.frequency.exponentialRampToValueAtTime(660, t + 0.06);
+  gain.gain.setValueAtTime(0.045, t);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.09);
+  osc.connect(gain).connect(ctx.destination);
+  osc.start(t);
+  osc.stop(t + 0.1);
+}

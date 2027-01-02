@@ -1,4 +1,4 @@
-// Frostline Curling — shared layout and tuning constants.
+// Frostline Curling — shared layout, game modes and tuning constants.
 // The sheet is drawn top-down, hack on the left, house on the right.
 export const W = 1280;
 export const H = 720;
@@ -31,4 +31,51 @@ export function powerToSpeed(power) {
 }
 export function speedToPower(speed) {
   return (speed - 210) / 3.3;
+}
+
+// The three ways to play, chosen on the title screen.
+export const GAME_MODES = [
+  {
+    id: 'quick',
+    name: 'QUICK MATCH',
+    tagline: 'One match, your choice of opponent',
+    meta: '4 ENDS · ANY SKIP',
+    ends: ENDS_PER_MATCH,
+  },
+  {
+    id: 'tournament',
+    name: 'TOURNAMENT',
+    tagline: 'Win three rounds, lift the trophy',
+    meta: 'QF · SF · FINAL',
+    ends: 3,
+  },
+  {
+    id: 'challenge',
+    name: 'BUTTON CHALLENGE',
+    tagline: 'Eight draw stones, scored by ring',
+    meta: '8 STONES · 40 PTS MAX',
+    ends: 1,
+  },
+];
+
+export const CHALLENGE_STONES = 8;
+
+// Title-screen card geometry, shared by renderer and input hit-testing.
+export const TITLE_LAYOUT = {
+  modeCards: { y: 238, h: 78, w: 308, gap: 22, x0: 168 },
+  opponentCards: { y: 356, h: 96, w: 222, gap: 16, x0: 172 },
+  icePills: { y: 474, h: 38, w: 176, gap: 14, x0: 268 },
+};
+
+export function titleCardX(row, index) {
+  return row.x0 + index * (row.w + row.gap);
+}
+
+export function hitTitleCard(row, count, x, y) {
+  if (y < row.y || y > row.y + row.h) return -1;
+  for (let i = 0; i < count; i++) {
+    const cx = titleCardX(row, i);
+    if (x >= cx && x <= cx + row.w) return i;
+  }
+  return -1;
 }
