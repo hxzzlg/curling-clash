@@ -1,8 +1,8 @@
 // Frostline Curling — entry program (Node 22, standard library only).
 //
-// The game itself is the static site in game/ beside this file: a top-down
-// curling match against an AI opponent that runs offline in a desktop
-// browser from its own files. This program hands the entry in: it copies
+// The game itself is the static site in game/ beside this file: top-down
+// curling with quick matches against four AI skips, a tournament ladder
+// and a button challenge, running offline in a desktop browser. This program hands the entry in: it copies
 // game/ and screenshots/ to the output directory and writes dossier.json
 // there with the vendored make.fun library, which is what the judge reads.
 //
